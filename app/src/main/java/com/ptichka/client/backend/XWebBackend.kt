@@ -115,6 +115,18 @@ class XWebBackend(private val appContext: Context) {
     @Volatile
     private var lastDomDebug: String = ""
 
+    @Volatile
+    private var lastLoadMoreRepliesMs: Long = 0L
+
+    @Volatile
+    private var pendingOwnProfileResolve: Boolean = false
+
+    private val reservedXPaths = setOf(
+        "home", "explore", "notifications", "messages", "i", "compose", "search",
+        "settings", "grok", "jobs", "lists", "bookmarks", "communities", "premium",
+        "login", "logout", "signup", "tos", "privacy", "help", "intent", "hashtag"
+    )
+
     private val graphQlOpRegex = Regex("/graphql/[^/?]+/([^/?]+)")
 
     private val interceptableGetOps = setOf(
@@ -184,6 +196,7 @@ class XWebBackend(private val appContext: Context) {
     private var pendingIntentCompose: PendingCompose? = null
     private var pendingIntentRetweetId: String? = null
     private var pendingUnretweetStatusId: String? = null
+    private var pendingUnretweetStatusUrl: String? = null
     private var pendingDeleteStatusId: String? = null
 
     private data class PendingCompose(
@@ -266,6 +279,7 @@ class XWebBackend(private val appContext: Context) {
                     if (!url.isNullOrBlank()) {
                         _status.update { it.copy(currentUrl = url) }
                         checkAuthCookies(url)
+                        tryCaptureOwnHandleFromRedirect(url, view)
                         if (url.contains("x.com/home") || url.contains("x.com/search") || url.contains("/status/")) {
                             scheduleDomScrapes(view)
                         }
@@ -285,7 +299,11 @@ class XWebBackend(private val appContext: Context) {
                         )
                     }
                     view.evaluateJavascript(XWebScripts.INSTALL_HOOK_SCRIPT, null)
+                    injectNativeTwid(view)
                     checkAuthCookies(url)
+                    if (!url.isNullOrBlank()) {
+                        tryCaptureOwnHandleFromRedirect(url, view)
+                    }
 
                     if (url != null && url.contains("/intent/tweet") && pendingIntentCompose != null) {
                         pendingIntentCompose = null
@@ -402,9 +420,75 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
+    private fun extractTwidUserIdFromCookies(): String {
+        val cm = CookieManager.getInstance()
+        val raw = cm.getCookie("https://x.com").orEmpty() + ";" +
+            cm.getCookie("https://twitter.com").orEmpty()
+        val decoded = runCatching { Uri.decode(raw) }.getOrDefault(raw)
+        val match = Regex("""twid=[^;]*u=(\d+)""").find(decoded)
+        return match?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun injectNativeTwid(view: WebView) {
+        val twid = extractTwidUserIdFromCookies()
+        if (twid.isNotBlank()) {
+            view.evaluateJavascript("window.__ptichkaTwid = ${JSONObject.quote(twid)};", null)
+        }
+    }
+
+    private fun tryCaptureOwnHandleFromRedirect(url: String, view: WebView) {
+        if (!pendingOwnProfileResolve) return
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val host = uri.host.orEmpty().lowercase()
+        if (!host.endsWith("x.com") && !host.endsWith("twitter.com")) return
+        val segments = uri.pathSegments.orEmpty()
+        if (segments.isEmpty()) return
+        val first = segments[0].trim()
+        if (first.isBlank() ||
+            first.lowercase() in reservedXPaths ||
+            !first.matches(Regex("""^[A-Za-z0-9_]{1,20}$"""))
+        ) return
+
+        pendingOwnProfileResolve = false
+        _status.update { it.copy(activeUserHandle = first) }
+        mergeCurrentUser(CurrentUserProfile(id = extractTwidUserIdFromCookies(), name = first, handle = first))
+        activeProfileHandle = first
+        scheduleProfileScrapes(view)
+    }
+
     fun fetchCurrentUserProfile() {
         mainHandler.post {
-            getOrCreateWebView().evaluateJavascript(XWebScripts.FETCH_CURRENT_USER_PROFILE_SCRIPT, null)
+            val wv = getOrCreateWebView()
+            injectNativeTwid(wv)
+            wv.evaluateJavascript(XWebScripts.FETCH_CURRENT_USER_PROFILE_SCRIPT, null)
+        }
+    }
+
+    /**
+     * Resolves the signed-in user's @handle automatically for My Page:
+     * 1. Runs Relay Store / XDS Nav / SSR script / REST detection immediately.
+     * 2. If still unresolved after 900ms, uses the native twid cookie user ID to navigate to
+     *    https://x.com/i/user/<id> which X redirects directly to https://x.com/<your_handle>.
+     */
+    fun resolveOwnProfileAutomatically() {
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Finding your X profile…") }
+            injectNativeTwid(wv)
+            wv.evaluateJavascript(XWebScripts.FETCH_CURRENT_USER_PROFILE_SCRIPT, null)
+            wv.evaluateJavascript("if (window.__ptichkaDetectProfile) window.__ptichkaDetectProfile();", null)
+
+            mainHandler.postDelayed({
+                val alreadyHaveHandle = !_status.value.activeUserHandle.isNullOrBlank() ||
+                    !_currentUserProfile.value?.handle.isNullOrBlank()
+                if (alreadyHaveHandle) return@postDelayed
+
+                val twid = extractTwidUserIdFromCookies()
+                if (twid.isNotBlank()) {
+                    pendingOwnProfileResolve = true
+                    wv.loadUrl("https://x.com/i/user/$twid")
+                }
+            }, 900L)
         }
     }
 
@@ -679,11 +763,21 @@ class XWebBackend(private val appContext: Context) {
     }
 
     fun loadMoreReplies() {
+        val now = System.currentTimeMillis()
+        if (now - lastLoadMoreRepliesMs < 1500L) return
+        lastLoadMoreRepliesMs = now
+
         val tid = activeDetailTweetId
         mainHandler.post {
             val wv = getOrCreateWebView()
-            _status.update { it.copy(isLoading = true, lastSyncMessage = "Fetching replies…") }
-            if (tid != null && !detailNetworkRepliesReceived && activeDetailTweetUrl.isNotBlank()) {
+            val alreadyHasReplies = _detailTweets.value.size > 1 || detailNetworkRepliesReceived
+            _status.update {
+                it.copy(
+                    isLoading = true,
+                    lastSyncMessage = if (alreadyHasReplies) "Loading more replies…" else "Fetching replies…"
+                )
+            }
+            if (tid != null && !alreadyHasReplies && activeDetailTweetUrl.isNotBlank()) {
                 detailUrlFallbackTriggered = true
                 wv.loadUrl(activeDetailTweetUrl)
                 mainHandler.postDelayed({
@@ -692,27 +786,35 @@ class XWebBackend(private val appContext: Context) {
                         scheduleDomScrapes(wv)
                     }
                 }, 1400L)
+                mainHandler.postDelayed({
+                    val pathHint = _status.value.currentUrl.removePrefix("https://x.com").take(26)
+                    val diagParts = buildList {
+                        add("net=${nativeInterceptHits.get()}${if (lastNetTrace.isNotBlank()) "($lastNetTrace)" else ""}")
+                        add("gql=${jsGqlHits.get()}")
+                        if (lastDetailTrace.isNotBlank()) add("tr=$lastDetailTrace")
+                        add("dom=${domScrapeHits.get()}${if (lastDomDebug.isNotBlank()) "($lastDomDebug)" else ""}")
+                        if (pathHint.isNotBlank()) add("u=$pathHint")
+                    }
+                    _status.update {
+                        it.copy(
+                            isLoading = false,
+                            lastSyncMessage = diagParts.joinToString(" ")
+                        )
+                    }
+                }, 4500L)
             } else {
-                wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
-                wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+                // True incremental scroll downward through replies (never resets to top!)
+                wv.evaluateJavascript(XWebScripts.LOAD_MORE_REPLIES_SCRIPT, null)
                 scheduleDomScrapes(wv)
+                mainHandler.postDelayed({
+                    _status.update {
+                        it.copy(
+                            isLoading = false,
+                            lastSyncMessage = "Loaded ${_detailTweets.value.size} posts in thread"
+                        )
+                    }
+                }, 3000L)
             }
-            mainHandler.postDelayed({
-                val pathHint = _status.value.currentUrl.removePrefix("https://x.com").take(26)
-                val diagParts = buildList {
-                    add("net=${nativeInterceptHits.get()}${if (lastNetTrace.isNotBlank()) "($lastNetTrace)" else ""}")
-                    add("gql=${jsGqlHits.get()}")
-                    if (lastDetailTrace.isNotBlank()) add("tr=$lastDetailTrace")
-                    add("dom=${domScrapeHits.get()}${if (lastDomDebug.isNotBlank()) "($lastDomDebug)" else ""}")
-                    if (pathHint.isNotBlank()) add("u=$pathHint")
-                }
-                _status.update {
-                    it.copy(
-                        isLoading = false,
-                        lastSyncMessage = diagParts.joinToString(" ")
-                    )
-                }
-            }, 4500L)
         }
     }
 
@@ -1008,7 +1110,10 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
-    fun toggleRetweet(tweetId: String, currentlyRetweeted: Boolean) {
+    fun toggleRetweet(tweetId: String, currentlyRetweeted: Boolean, statusUrl: String = "") {
+        if (currentlyRetweeted && statusUrl.isNotBlank()) {
+            pendingUnretweetStatusUrl = statusUrl
+        }
         mainHandler.post {
             getOrCreateWebView().evaluateJavascript(
                 XWebScripts.toggleRetweetScript(tweetId, currentlyRetweeted),
@@ -1068,6 +1173,8 @@ class XWebBackend(private val appContext: Context) {
             _currentUserProfile.value = null
             activeDetailTweetId = null
             activeProfileHandle = null
+            pendingOwnProfileResolve = false
+            pendingUnretweetStatusUrl = null
             hasGraphQlForYou = false
             hasGraphQlFollowing = false
             homeStartupKickDone = false
@@ -1095,6 +1202,8 @@ class XWebBackend(private val appContext: Context) {
             _currentUserProfile.value = null
             activeDetailTweetId = null
             activeProfileHandle = null
+            pendingOwnProfileResolve = false
+            pendingUnretweetStatusUrl = null
             hasGraphQlForYou = false
             hasGraphQlFollowing = false
             homeStartupKickDone = false
@@ -1439,14 +1548,31 @@ class XWebBackend(private val appContext: Context) {
                         }
                     } else if (!ok && method == "needs_unretweet_status" && tweetId.isNotBlank()) {
                         pendingUnretweetStatusId = tweetId
+                        val targetUrl = pendingUnretweetStatusUrl
+                            ?.takeIf { it.contains("/status/$tweetId") }
+                            ?: "https://x.com/i/status/${Uri.encode(tweetId)}"
+                        pendingUnretweetStatusUrl = null
                         mainHandler.post {
-                            getOrCreateWebView().loadUrl("https://x.com/i/status/${Uri.encode(tweetId)}")
+                            getOrCreateWebView().loadUrl(targetUrl)
                         }
                     } else if (!ok && tweetId.isNotBlank()) {
                         _events.tryEmit(BackendEvent.RetweetReverted(tweetId, !retweeted))
                         _events.tryEmit(
                             BackendEvent.ActionFeedback(
                                 message = "Could not sync repost ($error)",
+                                isError = true
+                            )
+                        )
+                    }
+                }
+
+                "unretweet_status" -> {
+                    if (ok) {
+                        _events.tryEmit(BackendEvent.ActionFeedback("Repost removed"))
+                    } else {
+                        _events.tryEmit(
+                            BackendEvent.ActionFeedback(
+                                message = "Could not undo repost ($error)",
                                 isError = true
                             )
                         )
@@ -1478,7 +1604,9 @@ class XWebBackend(private val appContext: Context) {
                 "retweet_intent" -> {
                     if (ok) {
                         _events.tryEmit(BackendEvent.ActionFeedback("Reposted!"))
-                        mainHandler.postDelayed({ loadHome(forceReload = false) }, 1200L)
+                        if (activeDetailTweetId == null && activeProfileHandle == null) {
+                            mainHandler.postDelayed({ loadHome(forceReload = false) }, 1200L)
+                        }
                     } else {
                         _events.tryEmit(
                             BackendEvent.ActionFeedback(

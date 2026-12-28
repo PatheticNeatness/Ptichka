@@ -101,6 +101,7 @@ fun UserProfileScreen(
     onBack: () -> Unit,
     onSelectSection: (ProfileSection) -> Unit,
     onSetManualHandle: (String) -> Unit = {},
+    onRetryAutoDetectProfile: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onToggleFollow: () -> Unit,
     onLoadMore: () -> Unit,
@@ -121,8 +122,16 @@ fun UserProfileScreen(
     val context = LocalContext.current
 
     if (profile == null) {
-        // Fallback if My Page was tapped before X returned the user's @handle
+        // Automatically resolving signed-in user's X handle (Relay / XDS / /i/user/<twid> redirect).
+        // Only reveal the optional manual fallback input if auto-resolution hasn't finished after 7s.
         var handleInput by rememberSaveable { mutableStateOf("") }
+        var showManualFallback by remember { mutableStateOf(false) }
+        LaunchedEffect(showManualFallback) {
+            if (!showManualFallback) {
+                delay(7000L)
+                showManualFallback = true
+            }
+        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = modifier
@@ -140,39 +149,56 @@ fun UserProfileScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(24.dp)
                 ) {
-                    if (isLoading) {
-                        ContainedLoadingIndicator()
-                        Spacer(Modifier.height(16.dp))
-                    }
+                    ContainedLoadingIndicator()
+                    Spacer(Modifier.height(16.dp))
                     Text(
-                        text = "My Page",
+                        text = if (showManualFallback) "My Page" else "Loading My Page…",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Enter your X @username once if X didn't expose it automatically, or open Settings to sync your account.",
+                        text = if (showManualFallback) {
+                            "Still waiting for X to return your @username. You can retry auto-detect or enter it once below."
+                        } else {
+                            "Detecting your signed-in X account automatically…"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = handleInput,
-                        onValueChange = { handleInput = it },
-                        label = { Text("Your X @username") },
-                        placeholder = { Text("e.g. elonmusk") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { onSetManualHandle(handleInput) },
-                        enabled = handleInput.trim().removePrefix("@").isNotBlank(),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Load My Page")
+                    if (showManualFallback) {
+                        Spacer(Modifier.height(14.dp))
+                        FilledTonalButton(
+                            onClick = {
+                                showManualFallback = false
+                                onRetryAutoDetectProfile()
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry auto-detect")
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = handleInput,
+                            onValueChange = { handleInput = it },
+                            label = { Text("Or enter your X @username") },
+                            placeholder = { Text("e.g. elonmusk") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = { onSetManualHandle(handleInput) },
+                            enabled = handleInput.trim().removePrefix("@").isNotBlank(),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Load My Page")
+                        }
                     }
                 }
             }

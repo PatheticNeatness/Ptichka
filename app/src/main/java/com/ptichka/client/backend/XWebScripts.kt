@@ -678,14 +678,102 @@ object XWebScripts {
                 } catch (e) {}
             };
 
-            // 4. Detect active signed-in handle from DOM
+            // 4. Shared helper: locate Meta Relay's live RecordSource map from React Fiber tree
+            window.__ptichkaGetRelayRecords = function() {
+                try {
+                    function isRelayEnv(obj) {
+                        return obj && typeof obj === 'object' &&
+                            (typeof obj.getStore === 'function' || (obj._store && obj._store._recordSource));
+                    }
+                    function findFiberRoot(el) {
+                        if (!el) return null;
+                        var ks = Object.keys(el);
+                        for (var i = 0; i < ks.length; i++) {
+                            if (ks[i].indexOf('__reactFiber$') === 0 ||
+                                ks[i].indexOf('__reactContainer$') === 0 ||
+                                ks[i].indexOf('__reactInternalInstance$') === 0) {
+                                return el[ks[i]];
+                            }
+                        }
+                        return null;
+                    }
+                    var startNodes = [
+                        document.getElementById('root'),
+                        document.getElementById('react-root'),
+                        document.querySelector('main'),
+                        document.body
+                    ];
+                    var queue = [];
+                    for (var sn = 0; sn < startNodes.length; sn++) {
+                        var rootFiber = findFiberRoot(startNodes[sn]);
+                        if (rootFiber) queue.push(rootFiber);
+                    }
+                    var relayEnv = null;
+                    var visited = 0;
+                    while (queue.length > 0 && visited < 650 && !relayEnv) {
+                        var fiber = queue.shift();
+                        if (!fiber || typeof fiber !== 'object') continue;
+                        visited++;
+                        var mp = fiber.memoizedProps;
+                        if (mp && typeof mp === 'object') {
+                            if (isRelayEnv(mp.environment)) { relayEnv = mp.environment; break; }
+                            if (mp.value && isRelayEnv(mp.value.environment)) { relayEnv = mp.value.environment; break; }
+                            if (isRelayEnv(mp.value)) { relayEnv = mp.value; break; }
+                        }
+                        var ms = fiber.memoizedState;
+                        var guard = 0;
+                        while (ms && guard < 8 && !relayEnv) {
+                            guard++;
+                            var sv = ms.memoizedState;
+                            if (sv && typeof sv === 'object') {
+                                if (isRelayEnv(sv)) { relayEnv = sv; break; }
+                                if (isRelayEnv(sv.environment)) { relayEnv = sv.environment; break; }
+                                if (sv.current && isRelayEnv(sv.current)) { relayEnv = sv.current; break; }
+                            }
+                            ms = ms.next;
+                        }
+                        if (fiber.child) queue.push(fiber.child);
+                        if (fiber.sibling) queue.push(fiber.sibling);
+                    }
+                    if (!relayEnv) return null;
+                    var store = typeof relayEnv.getStore === 'function' ? relayEnv.getStore() : relayEnv._store;
+                    var src = store && (typeof store.getSource === 'function' ? store.getSource() : store._recordSource);
+                    var rawRecs = null;
+                    if (src) {
+                        if (typeof src.toJSON === 'function') rawRecs = src.toJSON();
+                        else if (src._records) rawRecs = src._records;
+                    }
+                    if (!rawRecs) return null;
+                    var recMap = {};
+                    if (typeof rawRecs.forEach === 'function') {
+                        rawRecs.forEach(function(v, k) { recMap[String(k)] = v; });
+                    } else if (typeof rawRecs === 'object') {
+                        recMap = rawRecs;
+                    }
+                    return recMap;
+                } catch (e) {
+                    return null;
+                }
+            };
+
+            // 4b. Detect active signed-in handle from Legacy DOM, 2026 XDS Nav DOM, AND Meta Relay Store
             window.__ptichkaDetectProfile = function() {
                 try {
+                    var reserved = {
+                        home: 1, explore: 1, notifications: 1, messages: 1, i: 1,
+                        compose: 1, search: 1, settings: 1, grok: 1, jobs: 1,
+                        lists: 1, bookmarks: 1, communities: 1, premium: 1, login: 1,
+                        logout: 1, signup: 1, tos: 1, privacy: 1, help: 1, intent: 1
+                    };
+                    function isValidHandle(h) {
+                        return !!h && /^[A-Za-z0-9_]{1,20}$/.test(h) && !reserved[h.toLowerCase()];
+                    }
+                    // 1. Legacy data-testid profile link & account switcher
                     var profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
                     if (profileLink) {
                         var href = profileLink.getAttribute('href') || '';
                         var clean = href.replace(/^\//, '').split('/')[0];
-                        if (clean && clean !== 'home' && clean !== 'explore') {
+                        if (isValidHandle(clean)) {
                             notifyBridge('onProfileDetected', clean);
                             return clean;
                         }
@@ -694,9 +782,76 @@ object XWebScripts {
                     if (switcher) {
                         var text = switcher.innerText || '';
                         var handleMatch = text.match(/@([A-Za-z0-9_]{1,20})/);
-                        if (handleMatch && handleMatch[1]) {
+                        if (handleMatch && isValidHandle(handleMatch[1])) {
                             notifyBridge('onProfileDetected', handleMatch[1]);
                             return handleMatch[1];
+                        }
+                    }
+
+                    // 2. 2026 XDS Navigation DOM (Profile / Профиль link or nav avatar link)
+                    var navLinks = document.querySelectorAll('nav a[href^="/"], header a[href^="/"], aside a[href^="/"]');
+                    for (var nl = 0; nl < navLinks.length; nl++) {
+                        var a = navLinks[nl];
+                        var rawHref = (a.getAttribute('href') || '').split('?')[0];
+                        var segs = rawHref.replace(/^\//, '').split('/').filter(Boolean);
+                        if (segs.length !== 1 || !isValidHandle(segs[0])) continue;
+                        var lbl = ((a.getAttribute('aria-label') || '') + ' ' + (a.innerText || '')).toLowerCase();
+                        if (lbl.indexOf('profile') !== -1 || lbl.indexOf('профиль') !== -1 ||
+                            lbl.indexOf('perfil') !== -1 || lbl.indexOf('profil') !== -1 ||
+                            lbl.indexOf('プロフィール') !== -1 ||
+                            a.querySelector('img[src*="profile_images"]')) {
+                            notifyBridge('onProfileDetected', segs[0]);
+                            return segs[0];
+                        }
+                    }
+
+                    // 3. Meta Relay RecordSource: match Viewer record OR User record with twid numeric user_id
+                    var twidUid = String(window.__ptichkaTwid || '');
+                    if (!twidUid) {
+                        var twCookie = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('twid') : '';
+                        var twM = twCookie.match(/u=(\d+)/);
+                        if (twM && twM[1]) twidUid = twM[1];
+                    }
+                    var recMap = window.__ptichkaGetRelayRecords ? window.__ptichkaGetRelayRecords() : null;
+                    if (recMap) {
+                        function rDeref(val) {
+                            if (!val) return null;
+                            if (typeof val === 'object' && typeof val.__ref === 'string') return recMap[val.__ref] || null;
+                            return val;
+                        }
+                        function extractUserHandle(uRec) {
+                            if (!uRec || typeof uRec !== 'object') return '';
+                            var uCore = rDeref(uRec.core);
+                            var uLeg = rDeref(uRec.legacy);
+                            return String((uCore && (uCore.screen_name || uCore.screenName)) ||
+                                (uLeg && (uLeg.screen_name || uLeg.screenName)) ||
+                                uRec.screen_name || uRec.screenName || uRec.username || '');
+                        }
+                        var rks = Object.keys(recMap);
+                        for (var ri = 0; ri < rks.length; ri++) {
+                            var rec = recMap[rks[ri]];
+                            if (!rec || typeof rec !== 'object') continue;
+                            // Match Viewer -> user_results -> result
+                            if (rec.user_results || rec.userResults) {
+                                var kLower = rks[ri].toLowerCase();
+                                if (kLower.indexOf('viewer') !== -1 || rec.__typename === 'Viewer') {
+                                    var ur = rDeref(rec.user_results || rec.userResults);
+                                    var uRes = ur ? rDeref(ur.result) : null;
+                                    var vh = extractUserHandle(uRes);
+                                    if (isValidHandle(vh)) {
+                                        notifyBridge('onProfileDetected', vh);
+                                        return vh;
+                                    }
+                                }
+                            }
+                            // Match exact twid numeric user ID
+                            if (twidUid && String(rec.rest_id || rec.restId || rec.id_str || '') === twidUid) {
+                                var th = extractUserHandle(rec);
+                                if (isValidHandle(th)) {
+                                    notifyBridge('onProfileDetected', th);
+                                    return th;
+                                }
+                            }
                         }
                     }
                 } catch (e) {}
@@ -1621,13 +1776,48 @@ object XWebScripts {
                     } catch (e) {}
                 }
 
-                // Strategy 1: Click real DOM like/unlike button if tweet is mounted
+                // Strategy 1: Click real DOM like/unlike button if tweet is mounted (Legacy X + 2026 XDS)
                 try {
-                    var link = document.querySelector('article[data-testid="tweet"] a[href*="/status/' + tweetId + '"]');
-                    var art = link ? link.closest('article[data-testid="tweet"]') : null;
+                    function findCardForTweet(tid) {
+                        var links = document.querySelectorAll('a[href*="/status/' + tid + '"]');
+                        for (var i = 0; i < links.length; i++) {
+                            var a = links[i];
+                            var art = a.closest('article[data-testid="tweet"]') || a.closest('article');
+                            if (art) return art;
+                            var cur = a.parentElement;
+                            var best = null;
+                            var st = 0;
+                            while (cur && cur !== document.body && cur.tagName !== 'MAIN' && st < 9) {
+                                st++;
+                                var inner = cur.querySelectorAll('a[href*="/status/"]');
+                                var uniq = {}, cnt = 0;
+                                for (var k = 0; k < inner.length; k++) {
+                                    var hm = (inner[k].getAttribute('href') || '').match(/\/status\/(\d+)$/);
+                                    if (hm && !uniq[hm[1]]) { uniq[hm[1]] = true; cnt++; }
+                                }
+                                if (cnt > 1) break;
+                                best = cur;
+                                cur = cur.parentElement;
+                            }
+                            if (best) return best;
+                        }
+                        return null;
+                    }
+                    var art = findCardForTweet(tweetId);
                     if (art) {
                         var selector = wantLike ? '[data-testid="like"]' : '[data-testid="unlike"]';
                         var btn = art.querySelector(selector);
+                        if (!btn) {
+                            var btns = art.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+                            for (var bi = 0; bi < btns.length; bi++) {
+                                var lbl = (btns[bi].getAttribute('aria-label') || '').toLowerCase();
+                                if (lbl.indexOf('like') !== -1 || lbl.indexOf('нрав') !== -1 || lbl.indexOf('лайк') !== -1 ||
+                                    lbl.indexOf('me gusta') !== -1 || lbl.indexOf('gefällt') !== -1) {
+                                    btn = btns[bi];
+                                    break;
+                                }
+                            }
+                        }
                         if (btn) {
                             btn.click();
                             report(true, 'dom');
@@ -1719,31 +1909,95 @@ object XWebScripts {
                     } catch (e) {}
                 }
 
-                // Strategy 1: Click real DOM retweet/unretweet button + confirm menu item
+                // Strategy 1: Click real DOM retweet/unretweet button + confirm menu item (Legacy X + 2026 XDS)
                 try {
-                    var link = document.querySelector('article[data-testid="tweet"] a[href*="/status/' + tweetId + '"]');
-                    var art = link ? link.closest('article[data-testid="tweet"]') : null;
+                    function findTweetCard(tid) {
+                        var links = document.querySelectorAll('a[href*="/status/' + tid + '"]');
+                        for (var i = 0; i < links.length; i++) {
+                            var a = links[i];
+                            if (/\/(analytics|likes|retweets|quotes)(\?|$)/.test(a.getAttribute('href') || '')) continue;
+                            var art = a.closest('article[data-testid="tweet"]') || a.closest('article');
+                            if (art) return art;
+                            var cur = a.parentElement;
+                            var best = null;
+                            var st = 0;
+                            while (cur && cur !== document.body && cur.tagName !== 'MAIN' && st < 9) {
+                                st++;
+                                var inner = cur.querySelectorAll('a[href*="/status/"]');
+                                var uniq = {}, cnt = 0;
+                                for (var k = 0; k < inner.length; k++) {
+                                    var hm = (inner[k].getAttribute('href') || '').match(/\/status\/(\d+)$/);
+                                    if (hm && !uniq[hm[1]]) { uniq[hm[1]] = true; cnt++; }
+                                }
+                                if (cnt > 1) break;
+                                best = cur;
+                                cur = cur.parentElement;
+                            }
+                            if (best) return best;
+                        }
+                        return null;
+                    }
+
+                    function findRepostButton(container, wantRepost) {
+                        var exact = container.querySelector(wantRepost ? '[data-testid="retweet"]' : '[data-testid="unretweet"]');
+                        if (exact) return exact;
+                        var anyLegacy = container.querySelector('[data-testid="retweet"], [data-testid="unretweet"]');
+                        if (anyLegacy) return anyLegacy;
+                        var btns = container.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+                        for (var bi = 0; bi < btns.length; bi++) {
+                            var lbl = (btns[bi].getAttribute('aria-label') || '').toLowerCase();
+                            if (lbl.indexOf('quote') !== -1 || lbl.indexOf('цитат') !== -1) continue;
+                            if (lbl.indexOf('repost') !== -1 || lbl.indexOf('retweet') !== -1 ||
+                                lbl.indexOf('репост') !== -1 || lbl.indexOf('ретвит') !== -1) {
+                                return btns[bi];
+                            }
+                        }
+                        return null;
+                    }
+
+                    function findMenuConfirm(wantRepost) {
+                        var direct = document.querySelector(wantRepost ? '[data-testid="retweetConfirm"]' : '[data-testid="unretweetConfirm"]');
+                        if (direct) return direct;
+                        var items = document.querySelectorAll('[role="menuitem"], [data-slot*="menu"] button, [role="menu"] button, [role="menu"] [role="button"]');
+                        for (var mi = 0; mi < items.length; mi++) {
+                            var txt = (items[mi].innerText || items[mi].getAttribute('aria-label') || '').trim().toLowerCase();
+                            if (!txt || txt.indexOf('quote') !== -1 || txt.indexOf('цитат') !== -1) continue;
+                            var isUndo = txt.indexOf('undo') !== -1 || txt.indexOf('отмен') !== -1 || txt.indexOf('убрать') !== -1 || txt.indexOf('deshacer') !== -1 || txt.indexOf('annuler') !== -1;
+                            if (!wantRepost && isUndo) return items[mi];
+                            if (wantRepost && !isUndo && (txt.indexOf('repost') !== -1 || txt.indexOf('retweet') !== -1 || txt.indexOf('репост') !== -1 || txt.indexOf('ретвит') !== -1)) {
+                                return items[mi];
+                            }
+                        }
+                        return null;
+                    }
+
+                    var art = findTweetCard(tweetId);
                     if (art) {
-                        var selector = wantRt ? '[data-testid="retweet"]' : '[data-testid="unretweet"]';
-                        var btn = art.querySelector(selector);
+                        var btn = findRepostButton(art, wantRt);
                         if (btn) {
+                            // Check if the button is already in the desired state on XDS (aria-pressed / label)
+                            var curLabel = (btn.getAttribute('aria-label') || '').toLowerCase();
+                            var alreadyDone = (wantRt && (btn.getAttribute('data-testid') === 'unretweet' || curLabel.indexOf('reposted') !== -1 || curLabel.indexOf('репостнули') !== -1)) ||
+                                (!wantRt && btn.getAttribute('data-testid') === 'retweet');
+                            if (alreadyDone) {
+                                report(true, 'dom_already');
+                                return;
+                            }
                             btn.click();
-                            var confirmSel = wantRt ? '[data-testid="retweetConfirm"]' : '[data-testid="unretweetConfirm"]';
                             var clickedConfirm = await new Promise(function(resolve) {
                                 var tries = 0;
                                 var t = setInterval(function() {
                                     tries++;
-                                    var confirmBtn = document.querySelector(confirmSel) ||
-                                        document.querySelector('[role="menuitem"]');
+                                    var confirmBtn = findMenuConfirm(wantRt);
                                     if (confirmBtn) {
                                         clearInterval(t);
                                         confirmBtn.click();
                                         resolve(true);
-                                    } else if (tries >= 14) {
+                                    } else if (tries >= 16) {
                                         clearInterval(t);
                                         resolve(false);
                                     }
-                                }, 80);
+                                }, 85);
                             });
                             if (clickedConfirm) {
                                 report(true, 'dom');
@@ -2258,7 +2512,18 @@ object XWebScripts {
             var attempts = 0;
             var timer = setInterval(function() {
                 attempts++;
-                var btn = document.querySelector('[data-testid="confirmationSheetConfirm"], [data-testid="retweetConfirm"], [role="dialog"] button[role="button"]');
+                var btn = document.querySelector('[data-testid="confirmationSheetConfirm"], [data-testid="retweetConfirm"]');
+                if (!btn) {
+                    var btns = document.querySelectorAll('[role="dialog"] button, [role="dialog"] [role="button"], main button, button[data-slot*="button"]');
+                    for (var i = 0; i < btns.length; i++) {
+                        var txt = (btns[i].innerText || btns[i].getAttribute('aria-label') || '').trim().toLowerCase();
+                        if (!txt || txt.indexOf('cancel') !== -1 || txt.indexOf('отмен') !== -1 || txt.indexOf('close') !== -1) continue;
+                        if (txt === 'repost' || txt === 'retweet' || txt === 'репост' || txt === 'ретвит' || txt.indexOf('repost') !== -1 || txt.indexOf('репост') !== -1) {
+                            btn = btns[i];
+                            break;
+                        }
+                    }
+                }
                 if (btn) {
                     clearInterval(timer);
                     btn.click();
@@ -2290,25 +2555,62 @@ object XWebScripts {
             var timer = setInterval(function() {
                 attempts++;
                 var btn = document.querySelector('[data-testid="unretweet"]');
+                if (!btn) {
+                    var btns = document.querySelectorAll('article button[aria-label], main button[aria-label], [role="button"][aria-label]');
+                    for (var i = 0; i < btns.length; i++) {
+                        var lbl = (btns[i].getAttribute('aria-label') || '').toLowerCase();
+                        if (lbl.indexOf('quote') !== -1 || lbl.indexOf('цитат') !== -1) continue;
+                        if (lbl.indexOf('repost') !== -1 || lbl.indexOf('retweet') !== -1 ||
+                            lbl.indexOf('репост') !== -1 || lbl.indexOf('ретвит') !== -1) {
+                            btn = btns[i];
+                            break;
+                        }
+                    }
+                }
                 if (btn) {
                     clearInterval(timer);
                     btn.click();
-                    setTimeout(function() {
-                        var confirm = document.querySelector('[data-testid="unretweetConfirm"], [role="menuitem"]');
-                        if (confirm) confirm.click();
-                        try {
-                            window.PtichkaBridge.onActionResult(JSON.stringify({
-                                action: 'retweet_intent',
-                                ok: !!confirm,
-                                method: 'dom_status'
-                            }));
-                        } catch (e) {}
-                    }, 300);
-                } else if (attempts > 25) {
+                    var mTries = 0;
+                    var mTimer = setInterval(function() {
+                        mTries++;
+                        var confirm = document.querySelector('[data-testid="unretweetConfirm"]');
+                        if (!confirm) {
+                            var items = document.querySelectorAll('[role="menuitem"], [data-slot*="menu"] button, [role="menu"] button');
+                            for (var mi = 0; mi < items.length; mi++) {
+                                var txt = (items[mi].innerText || items[mi].getAttribute('aria-label') || '').trim().toLowerCase();
+                                if (txt.indexOf('undo') !== -1 || txt.indexOf('отмен') !== -1 || txt.indexOf('убрать') !== -1 ||
+                                    txt.indexOf('deshacer') !== -1 || txt.indexOf('annuler') !== -1) {
+                                    confirm = items[mi];
+                                    break;
+                                }
+                            }
+                        }
+                        if (confirm) {
+                            clearInterval(mTimer);
+                            confirm.click();
+                            try {
+                                window.PtichkaBridge.onActionResult(JSON.stringify({
+                                    action: 'unretweet_status',
+                                    ok: true,
+                                    method: 'dom_status'
+                                }));
+                            } catch (e) {}
+                        } else if (mTries >= 14) {
+                            clearInterval(mTimer);
+                            try {
+                                window.PtichkaBridge.onActionResult(JSON.stringify({
+                                    action: 'unretweet_status',
+                                    ok: true,
+                                    method: 'dom_status_already'
+                                }));
+                            } catch (e) {}
+                        }
+                    }, 120);
+                } else if (attempts > 28) {
                     clearInterval(timer);
                     try {
                         window.PtichkaBridge.onActionResult(JSON.stringify({
-                            action: 'retweet_intent',
+                            action: 'unretweet_status',
                             ok: false,
                             method: 'dom_status',
                             error: 'Unrepost button not found'
@@ -2547,6 +2849,47 @@ object XWebScripts {
         })();
     """.trimIndent()
 
+    val LOAD_MORE_REPLIES_SCRIPT: String = """
+        (function() {
+            try {
+                if (window.__ptichkaMoreRepliesTimer) {
+                    clearInterval(window.__ptichkaMoreRepliesTimer);
+                }
+                var step = 0;
+                window.__ptichkaMoreRepliesTimer = setInterval(function() {
+                    step++;
+                    if (String(window.location ? window.location.pathname : '').indexOf('/status/') === -1) {
+                        clearInterval(window.__ptichkaMoreRepliesTimer);
+                        return;
+                    }
+                    // Click any "Show more replies" / "Show replies" / "Show probable spam" buttons
+                    try {
+                        var rootCol = document.querySelector('[data-testid="primaryColumn"], main') || document;
+                        var buttons = rootCol.querySelectorAll('button, [role="button"]');
+                        for (var b = 0; b < buttons.length; b++) {
+                            var bt = (buttons[b].innerText || '').trim().toLowerCase();
+                            if (bt === 'show replies' || bt === 'show more replies' || bt === 'show additional replies' ||
+                                bt === 'show probable spam' || bt === 'show more' ||
+                                bt === 'показать ответы' || bt === 'показать больше ответов' || bt === 'показать ещё') {
+                                buttons[b].click();
+                            }
+                        }
+                    } catch (e) {}
+
+                    // Advance incrementally DOWNWARD from current scrollY (never jump back up!)
+                    window.scrollBy(0, 1050);
+                    if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
+                    if (step >= 4) {
+                        clearInterval(window.__ptichkaMoreRepliesTimer);
+                        setTimeout(function() {
+                            if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
+                        }, 650);
+                    }
+                }, 420);
+            } catch (e) {}
+        })();
+    """.trimIndent()
+
     val FETCH_CURRENT_USER_PROFILE_SCRIPT: String = """
         (async function() {
             try {
@@ -2566,16 +2909,62 @@ object XWebScripts {
                     joinedDate: ''
                 };
 
-                // 0. Extract numeric user id from twid cookie (u=123456)
+                // 0. Extract numeric user id from native-injected __ptichkaTwid or twid cookie (u=123456)
                 try {
-                    var twid = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('twid') : '';
-                    var twMatch = twid.match(/u=(\d+)/);
-                    if (twMatch && twMatch[1]) {
-                        merged.id = twMatch[1];
+                    if (window.__ptichkaTwid && /^\d+$/.test(String(window.__ptichkaTwid))) {
+                        merged.id = String(window.__ptichkaTwid);
+                    } else {
+                        var twid = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('twid') : '';
+                        var twMatch = twid.match(/u=(\d+)/);
+                        if (twMatch && twMatch[1]) {
+                            merged.id = twMatch[1];
+                        }
                     }
                 } catch (e) {}
 
-                // 1. Read X's __INITIAL_STATE__ (live or embedded inline <script> tag before React deleted it)
+                // 0b. Read live signed-in User directly from Meta Relay RecordSource (2026 x-web)
+                try {
+                    var recMap = window.__ptichkaGetRelayRecords ? window.__ptichkaGetRelayRecords() : null;
+                    if (recMap) {
+                        function pDeref(val) {
+                            if (!val) return null;
+                            if (typeof val === 'object' && typeof val.__ref === 'string') return recMap[val.__ref] || null;
+                            return val;
+                        }
+                        function applyRelayUser(uRec) {
+                            if (!uRec || typeof uRec !== 'object') return false;
+                            var uCore = pDeref(uRec.core) || {};
+                            var uLeg = pDeref(uRec.legacy) || {};
+                            var uAv = pDeref(uRec.avatar) || {};
+                            var h = String(uCore.screen_name || uCore.screenName || uLeg.screen_name || uLeg.screenName || uRec.screen_name || uRec.screenName || uRec.username || '');
+                            if (!h) return false;
+                            merged.id = String(uRec.rest_id || uRec.restId || merged.id || '');
+                            merged.handle = h;
+                            merged.name = String(uCore.name || uLeg.name || uRec.name || h);
+                            merged.avatarUrl = String(uAv.image_url || uAv.imageUrl || uLeg.profile_image_url_https || uRec.avatarUrl || merged.avatarUrl || '');
+                            merged.bio = String(uLeg.description || uRec.description || merged.bio || '');
+                            if (typeof uLeg.followers_count === 'number') merged.followersCount = uLeg.followers_count;
+                            if (typeof uLeg.friends_count === 'number') merged.followingCount = uLeg.friends_count;
+                            if (typeof uLeg.statuses_count === 'number') merged.postsCount = uLeg.statuses_count;
+                            merged.isVerified = !!(uRec.is_blue_verified || uRec.isBlueVerified || uLeg.verified);
+                            merged.joinedDate = String(uCore.created_at || uLeg.created_at || merged.joinedDate || '');
+                            return true;
+                        }
+                        var rKeys = Object.keys(recMap);
+                        for (var rk = 0; rk < rKeys.length && !merged.handle; rk++) {
+                            var r = recMap[rKeys[rk]];
+                            if (!r || typeof r !== 'object') continue;
+                            if (merged.id && String(r.rest_id || r.restId || r.id_str || '') === merged.id) {
+                                applyRelayUser(r);
+                            } else if ((r.user_results || r.userResults) && (rKeys[rk].toLowerCase().indexOf('viewer') !== -1 || r.__typename === 'Viewer')) {
+                                var ur = pDeref(r.user_results || r.userResults);
+                                if (ur) applyRelayUser(pDeref(ur.result));
+                            }
+                        }
+                    }
+                } catch (e) {}
+
+                // 1. Read X's __INITIAL_STATE__ or TanStack Start SSR inline <script> by twid user_id
                 try {
                     var st = window.__INITIAL_STATE__;
                     if (st && st.session && st.session.user_id) {
@@ -2599,14 +2988,15 @@ object XWebScripts {
                         var scripts = document.querySelectorAll('script');
                         for (var si = 0; si < scripts.length; si++) {
                             var sc = scripts[si].textContent || '';
-                            if (sc.indexOf('__INITIAL_STATE__') === -1) continue;
+                            if (sc.length < 80 || sc.length > 2500000) continue;
+                            var hasInitState = sc.indexOf('__INITIAL_STATE__') !== -1;
                             if (merged.id) {
-                                var uidIdx = sc.indexOf('"' + merged.id + '":{');
+                                var uidIdx = sc.indexOf('"' + merged.id + '"');
                                 if (uidIdx !== -1) {
-                                    var snippet = sc.substring(uidIdx, uidIdx + 2400);
-                                    var snM = snippet.match(/"screen_name"\s*:\s*"([^"]+)"/);
-                                    var nmM = snippet.match(/"name"\s*:\s*"([^"]+)"/);
-                                    var avM = snippet.match(/"profile_image_url_https"\s*:\s*"([^"]+)"/);
+                                    var snippet = sc.substring(Math.max(0, uidIdx - 200), uidIdx + 2400);
+                                    var snM = snippet.match(/"(?:screen_name|screenName)"\s*:\s*"([A-Za-z0-9_]{1,20})"/);
+                                    var nmM = snippet.match(/"name"\s*:\s*"([^"]{1,60})"/);
+                                    var avM = snippet.match(/"(?:profile_image_url_https|image_url)"\s*:\s*"(https:[^"]+)"/);
                                     var fcM = snippet.match(/"followers_count"\s*:\s*(\d+)/);
                                     var frM = snippet.match(/"friends_count"\s*:\s*(\d+)/);
                                     var stM = snippet.match(/"statuses_count"\s*:\s*(\d+)/);
@@ -2616,9 +3006,10 @@ object XWebScripts {
                                     if (fcM) merged.followersCount = parseInt(fcM[1], 10);
                                     if (frM) merged.followingCount = parseInt(frM[1], 10);
                                     if (stM) merged.postsCount = parseInt(stM[1], 10);
+                                    if (merged.handle) break;
                                 }
                             }
-                            if (!merged.handle) {
+                            if (hasInitState && !merged.handle) {
                                 var anySn = sc.match(/"screen_name"\s*:\s*"([A-Za-z0-9_]{1,20})"/);
                                 if (anySn) merged.handle = anySn[1];
                             }

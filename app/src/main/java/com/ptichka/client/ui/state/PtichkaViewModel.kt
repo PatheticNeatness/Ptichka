@@ -147,6 +147,9 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             ) { (status, tab, baseList), likeMap, rtMap ->
                 Triple(status, tab, baseList.map { applyOptimistic(it, likeMap, rtMap) })
             }.collect { (status, tab, mergedHome) ->
+                val shouldAutoLoadMyPage = _uiState.value.selectedAppTab == AppTab.MY_PAGE &&
+                    _uiState.value.viewedProfile == null &&
+                    !status.activeUserHandle.isNullOrBlank()
                 _uiState.update { state ->
                     state.copy(
                         backendStatus = status,
@@ -154,6 +157,9 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                         homeTweets = mergedHome,
                         isRefreshing = if (!status.isLoading) false else state.isRefreshing
                     )
+                }
+                if (shouldAutoLoadMyPage) {
+                    loadOwnPage(_uiState.value.selectedProfileSection)
                 }
                 maybeAutoTranslate(mergedHome)
                 maybeHydrateMissingMetrics(mergedHome)
@@ -459,7 +465,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         selectedProfileSectionFlow.value = section
         val handle = effectiveOwnHandle()
         if (handle.isBlank()) {
-            backend.fetchCurrentUserProfile()
+            backend.resolveOwnProfileAutomatically()
             _uiState.update { it.copy(viewedProfile = null, profileTweets = emptyList(), selectedProfileSection = section) }
             return
         }
@@ -826,13 +832,17 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun retryAutoDetectOwnProfile() {
+        backend.resolveOwnProfileAutomatically()
+    }
+
     fun toggleRetweet(tweet: Tweet) {
         val nextRt = !tweet.isRetweeted
         val nextCount = (tweet.retweetCount + if (nextRt) 1 else -1).coerceAtLeast(0)
         localRetweetsOverride.update { it + (tweet.id to (nextRt to nextCount)) }
 
         if (!_uiState.value.backendStatus.isDemoMode) {
-            backend.toggleRetweet(tweet.id, tweet.isRetweeted)
+            backend.toggleRetweet(tweet.id, tweet.isRetweeted, tweet.statusUrl)
         }
     }
 

@@ -367,6 +367,7 @@ private fun PtichkaRoot(
                             onBack = { viewModel.selectAppTab(AppTab.HOME) },
                             onSelectSection = viewModel::selectProfileSection,
                             onSetManualHandle = viewModel::setManualHandle,
+                            onRetryAutoDetectProfile = viewModel::retryAutoDetectOwnProfile,
                             onOpenSettings = { viewModel.setShowSettingsSheet(true) },
                             onToggleFollow = {},
                             onLoadMore = viewModel::loadMoreProfileTweets,

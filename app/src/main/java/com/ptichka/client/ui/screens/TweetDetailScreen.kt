@@ -49,10 +49,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -66,6 +73,7 @@ import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
+import com.ptichka.client.ui.components.ReplyPosition
 import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
@@ -106,6 +114,32 @@ fun TweetDetailScreen(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val currentRepliesCount by rememberUpdatedState(replies.size)
+    val currentIsLoading by rememberUpdatedState(isLoading)
+    val currentOnLoadMore by rememberUpdatedState(onLoadMoreReplies)
+
+    // Automatic infinite scroll for replies: load next batch as the user scrolls near the bottom
+    LaunchedEffect(listState, focalTweet.id) {
+        var lastAutoLoadMs = 0L
+        var lastAutoLoadSize = -1
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            val count = currentRepliesCount
+            if (count > 0 && !currentIsLoading && totalItems > 0 && lastVisible >= totalItems - 3) {
+                val now = System.currentTimeMillis()
+                val grewSinceLast = count != lastAutoLoadSize
+                val cooldownMs = if (grewSinceLast) 1800L else 5500L
+                if (now - lastAutoLoadMs >= cooldownMs) {
+                    lastAutoLoadMs = now
+                    lastAutoLoadSize = count
+                    currentOnLoadMore()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(listState.isScrollInProgress, autoHideBars) {
         if (!autoHideBars) {
@@ -371,9 +405,18 @@ fun TweetDetailScreen(
                     }
                 }
             } else {
-                items(items = replies, key = { it.id }) { reply ->
+                itemsIndexed(items = replies, key = { _, reply -> reply.id }) { idx, reply ->
+                    val pos = when {
+                        replies.size == 1 -> ReplyPosition.SINGLE
+                        idx == 0 -> ReplyPosition.FIRST
+                        idx == replies.lastIndex -> ReplyPosition.LAST
+                        else -> ReplyPosition.MIDDLE
+                    }
                     TweetCard(
                         tweet = reply,
+                        isReply = true,
+                        replyPosition = pos,
+                        focalAuthorHandle = focalTweet.author.handle,
                         translation = translations[reply.id],
                         targetLanguageCode = targetLanguageCode,
                         canDelete = ownHandle.isNotBlank() && reply.author.handle.equals(ownHandle, ignoreCase = true),
@@ -387,9 +430,9 @@ fun TweetDetailScreen(
                         onReplyClick = { onReplyClick(reply) },
                         onTranslateClick = { onTranslateClick(reply) },
                         onToggleTranslationOriginal = { onToggleTranslationOriginal(reply.id) },
-                        onMediaClick = { items, idx -> onMediaClick(reply, items, idx) },
+                        onMediaClick = { items, mIdx -> onMediaClick(reply, items, mIdx) },
                         onFeedback = onFeedback,
-                        modifier = Modifier.padding(bottom = 12.dp)
+                        modifier = Modifier.padding(bottom = if (idx == replies.lastIndex) 6.dp else 3.dp)
                     )
                 }
 
@@ -400,13 +443,28 @@ fun TweetDetailScreen(
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = onLoadMoreReplies,
-                            shape = RoundedCornerShape(18.dp)
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Load more replies")
+                        if (isLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            ) {
+                                LoadingIndicator(modifier = Modifier.size(22.dp))
+                                Text(
+                                    text = "Loading more replies…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            TextButton(
+                                onClick = onLoadMoreReplies,
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Load more replies")
+                            }
                         }
                     }
                 }

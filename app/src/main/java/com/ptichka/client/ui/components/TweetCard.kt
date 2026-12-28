@@ -74,6 +74,13 @@ import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
 import java.util.Locale
 
+enum class ReplyPosition {
+    SINGLE,
+    FIRST,
+    MIDDLE,
+    LAST
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TweetCard(
@@ -86,6 +93,9 @@ fun TweetCard(
     onMediaClick: (List<MediaItem>, Int) -> Unit,
     modifier: Modifier = Modifier,
     isFocal: Boolean = false,
+    isReply: Boolean = false,
+    replyPosition: ReplyPosition = ReplyPosition.SINGLE,
+    focalAuthorHandle: String = "",
     connectTop: Boolean = false,
     connectBottom: Boolean = false,
     translation: TweetTranslation? = null,
@@ -132,19 +142,33 @@ fun TweetCard(
             }
         )
     }
-    val cardColor = if (isFocal) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val cardColor = when {
+        isFocal -> MaterialTheme.colorScheme.surfaceContainerHigh
+        isReply -> MaterialTheme.colorScheme.surfaceContainerLowest
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
     val isForeign = TweetTranslator.isForeignLanguage(tweet.lang, targetLanguageCode)
     val showTranslateTrigger = tweet.text.isNotBlank() && (isForeign || isFocal || translation != null)
-    val topRadius = if (connectTop) 14.dp else 26.dp
-    val bottomRadius = if (connectBottom) 14.dp else 26.dp
+    val topRadius = when {
+        isReply && (replyPosition == ReplyPosition.MIDDLE || replyPosition == ReplyPosition.LAST) -> 6.dp
+        isReply -> 20.dp
+        connectTop -> 14.dp
+        else -> 26.dp
+    }
+    val bottomRadius = when {
+        isReply && (replyPosition == ReplyPosition.FIRST || replyPosition == ReplyPosition.MIDDLE) -> 6.dp
+        isReply -> 20.dp
+        connectBottom -> 14.dp
+        else -> 26.dp
+    }
     val connectorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (isReply) Modifier.padding(start = 6.dp) else Modifier)
+    ) {
         if (connectTop) {
             Box(
                 modifier = Modifier
@@ -166,11 +190,11 @@ fun TweetCard(
             color = cardColor,
             tonalElevation = if (isFocal) 2.dp else 0.dp,
             border = BorderStroke(
-                width = 1.dp,
-                color = if (connectTop || connectBottom) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                width = if (isReply) 0.75.dp else 1.dp,
+                color = when {
+                    connectTop || connectBottom -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                    isReply -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                 }
             ),
             modifier = Modifier
@@ -185,7 +209,10 @@ fun TweetCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(
+                        horizontal = if (isReply) 12.dp else 16.dp,
+                        vertical = if (isReply) 9.dp else 14.dp
+                    )
             ) {
             if (!tweet.repostedBy.isNullOrBlank()) {
                 Row(
@@ -214,40 +241,46 @@ fun TweetCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(if (isReply) 12.dp else 16.dp))
                     .clickable { onAuthorClick(tweet.author) }
-                    .padding(vertical = 2.dp)
+                    .padding(vertical = if (isReply) 0.dp else 2.dp)
             ) {
                 AvatarBadge(
                     url = tweet.author.avatarUrl,
                     name = tweet.author.name,
-                    sizeDp = if (isFocal) 48 else 42
+                    sizeDp = when {
+                        isFocal -> 48
+                        isReply -> 32
+                        else -> 42
+                    }
                 )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(if (isReply) 9.dp else 12.dp))
+                if (isReply) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text(
                             text = tweet.author.name,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (tweet.author.isVerified) {
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(3.dp))
                             Icon(
                                 imageVector = Icons.Rounded.Verified,
                                 contentDescription = "Verified",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = "@${tweet.author.handle}",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -256,39 +289,82 @@ fun TweetCard(
                         if (tweet.relativeTime.isNotBlank()) {
                             Text(
                                 text = " · ${tweet.relativeTime}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
                             )
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = tweet.author.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (tweet.author.isVerified) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Verified,
+                                    contentDescription = "Verified",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "@${tweet.author.handle}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (tweet.relativeTime.isNotBlank()) {
+                                Text(
+                                    text = " · ${tweet.relativeTime}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (!tweet.replyingTo.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
+            val showReplyingToLabel = !tweet.replyingTo.isNullOrBlank() &&
+                !(isReply && focalAuthorHandle.isNotBlank() && tweet.replyingTo.equals(focalAuthorHandle, ignoreCase = true))
+            if (showReplyingToLabel) {
+                Spacer(Modifier.height(if (isReply) 3.dp else 6.dp))
                 Text(
                     text = "Replying to @${tweet.replyingTo}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = if (isReply) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
 
             if (tweet.text.isNotBlank()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(if (isReply) 6.dp else 10.dp))
                 Text(
                     text = formatTweetText(
                         text = tweet.text,
                         highlightColor = MaterialTheme.colorScheme.primary
                     ),
-                    style = if (isFocal) {
-                        MaterialTheme.typography.bodyLarge.copy(
+                    style = when {
+                        isFocal -> MaterialTheme.typography.bodyLarge.copy(
                             fontSize = MaterialTheme.typography.bodyLarge.fontSize * 1.06f
                         )
-                    } else {
-                        MaterialTheme.typography.bodyLarge
+                        isReply -> MaterialTheme.typography.bodyMedium
+                        else -> MaterialTheme.typography.bodyLarge
                     },
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isTextExpanded) Int.MAX_VALUE else 8,
+                    maxLines = if (isTextExpanded) Int.MAX_VALUE else if (isReply) 6 else 8,
                     overflow = if (isTextExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                     onTextLayout = { layoutResult ->
                         if (!isTextExpanded) {
@@ -475,12 +551,12 @@ fun TweetCard(
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(if (isReply) 7.dp else 12.dp))
 
             // Expressive Pill Action Bar (compact spacing so all counts stay visible on every screen)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isReply) 4.dp else 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ExpressiveActionPill(
@@ -490,6 +566,7 @@ fun TweetCard(
                     active = tweet.isLiked,
                     activeContainer = MaterialTheme.colorScheme.tertiaryContainer,
                     activeContent = MaterialTheme.colorScheme.onTertiaryContainer,
+                    compact = isReply,
                     onClick = onLikeClick
                 )
 
@@ -500,6 +577,7 @@ fun TweetCard(
                     active = false,
                     activeContainer = MaterialTheme.colorScheme.primaryContainer,
                     activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                    compact = isReply,
                     onClick = onReplyClick
                 )
 
@@ -510,6 +588,7 @@ fun TweetCard(
                     active = tweet.isRetweeted,
                     activeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     activeContent = MaterialTheme.colorScheme.onSecondaryContainer,
+                    compact = isReply,
                     onClick = onRepostClick
                 )
 
@@ -520,6 +599,7 @@ fun TweetCard(
                     active = false,
                     activeContainer = MaterialTheme.colorScheme.primaryContainer,
                     activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                    compact = isReply,
                     onClick = onQuoteClick
                 )
 
@@ -546,6 +626,7 @@ fun TweetCard(
                         active = showShareMenu,
                         activeContainer = MaterialTheme.colorScheme.primaryContainer,
                         activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                        compact = isReply,
                         onClick = { showShareMenu = true }
                     )
 
@@ -632,7 +713,7 @@ fun AvatarBadge(
     name: String,
     sizeDp: Int = 42
 ) {
-    val shape = RoundedCornerShape(15.dp)
+    val shape = RoundedCornerShape(if (sizeDp <= 34) 11.dp else 15.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -754,10 +835,16 @@ private fun ExpressiveActionPill(
     active: Boolean,
     activeContainer: Color,
     activeContent: Color,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
+    val inactiveContainer = if (compact) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
     val containerColor by animateColorAsState(
-        targetValue = if (active) activeContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        targetValue = if (active) activeContainer else inactiveContainer,
         label = "pillContainer"
     )
     val contentColor by animateColorAsState(
@@ -765,7 +852,7 @@ private fun ExpressiveActionPill(
         label = "pillContent"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (active) 12.dp else 20.dp,
+        targetValue = if (active) 10.dp else if (compact) 14.dp else 20.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -791,20 +878,23 @@ private fun ExpressiveActionPill(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 4.dp else 6.dp
+            )
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 modifier = Modifier
-                    .size(17.dp)
+                    .size(if (compact) 15.dp else 17.dp)
                     .scale(iconScale)
             )
             if (label.isNotBlank()) {
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium).copy(
                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
                     ),
                     maxLines = 1,
