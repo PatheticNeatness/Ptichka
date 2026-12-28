@@ -162,7 +162,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                             )
                         }
                         _snackbarMessages.tryEmit("Signed in to X! Syncing your timeline…")
-                        backend.loadHome(forceReload = true)
+                        backend.loadHome(forceReload = false)
                     }
                 }
             }

@@ -161,6 +161,8 @@ fun FeedScreen(
                 EmptyOrSyncingFeedState(
                     isLoading = backendStatus.isLoading,
                     statusMessage = backendStatus.lastSyncMessage,
+                    currentUrl = backendStatus.currentUrl,
+                    capturedOps = backendStatus.capturedGraphQlOps,
                     onRefresh = onRefresh,
                     onOpenWebBackend = onOpenWebBackend
                 )
@@ -219,6 +221,8 @@ fun FeedScreen(
 private fun EmptyOrSyncingFeedState(
     isLoading: Boolean,
     statusMessage: String,
+    currentUrl: String,
+    capturedOps: Int,
     onRefresh: () -> Unit,
     onOpenWebBackend: () -> Unit
 ) {
@@ -249,6 +253,13 @@ private fun EmptyOrSyncingFeedState(
                     text = statusMessage.ifBlank { "X's web session is loading in the background." },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "${currentUrl.removePrefix("https://")} · $capturedOps API ops detected",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1
                 )
                 Spacer(Modifier.height(18.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

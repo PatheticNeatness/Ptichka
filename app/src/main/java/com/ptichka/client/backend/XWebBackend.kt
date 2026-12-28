@@ -13,6 +13,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.ptichka.client.data.XGraphQlParser
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.FeedTab
@@ -40,9 +42,9 @@ sealed interface BackendEvent {
 /**
  * Persistent X.com WebView backend controller.
  *
- * Hosts a real mobile Chromium WebView session authenticated via https://x.com.
- * Uses injected JS hooks to intercept GraphQL timeline/detail/search JSON payloads
- * and execute Like, Repost, Quote, Reply, and Post mutations directly in X's origin.
+ * Uses WebViewCompat.addDocumentStartJavaScript so fetch/XHR interception hooks run
+ * BEFORE X's React bundle initializes, paired with SPA history tracking (doUpdateVisitedHistory)
+ * and a continuous MutationObserver DOM scraper fallback.
  */
 class XWebBackend(private val appContext: Context) {
 
@@ -87,7 +89,6 @@ class XWebBackend(private val appContext: Context) {
                 builtInZoomControls = false
                 displayZoomControls = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                // Standard Android Chrome UA so X serves its full responsive web app
                 userAgentString =
                     "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
             }
@@ -99,6 +100,23 @@ class XWebBackend(private val appContext: Context) {
             }
 
             addJavascriptInterface(JsBridge(), "PtichkaBridge")
+
+            // CRITICAL: Inject fetch/XHR/MutationObserver hooks BEFORE any x.com JS runs
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        currentWebView,
+                        XWebScripts.INSTALL_HOOK_SCRIPT,
+                        setOf(
+                            "https://x.com",
+                            "https://mobile.x.com",
+                            "https://twitter.com",
+                            "https://mobile.twitter.com"
+                        )
+                    )
+                }
+            }
+
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
@@ -111,6 +129,18 @@ class XWebBackend(private val appContext: Context) {
                     }
                     view.evaluateJavascript(XWebScripts.INSTALL_HOOK_SCRIPT, null)
                     checkAuthCookies(url)
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    // Fires on X's SPA history.pushState transitions (e.g. /i/flow/login -> /home)
+                    if (!url.isNullOrBlank()) {
+                        _status.update { it.copy(currentUrl = url) }
+                        checkAuthCookies(url)
+                        if (url.contains("x.com/home") || url.contains("x.com/search") || url.contains("/status/")) {
+                            scheduleDomScrapes(view)
+                        }
+                    }
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
@@ -127,11 +157,8 @@ class XWebBackend(private val appContext: Context) {
                     if (url != null && url.contains("/intent/tweet") && pendingIntentCompose != null) {
                         pendingIntentCompose = null
                         view.evaluateJavascript(XWebScripts.AUTO_SUBMIT_WEB_COMPOSER_SCRIPT, null)
-                    } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search"))) {
-                        // Schedule a DOM fallback scrape in case responses came from SW cache
-                        mainHandler.postDelayed({
-                            view.evaluateJavascript(XWebScripts.SCRAPE_DOM_TWEETS_SCRIPT, null)
-                        }, 2400L)
+                    } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search") || url.contains("/status/"))) {
+                        scheduleDomScrapes(view)
                     }
                 }
 
@@ -140,14 +167,15 @@ class XWebBackend(private val appContext: Context) {
                     request: WebResourceRequest
                 ): Boolean {
                     val host = request.url.host.orEmpty().lowercase()
-                    // Keep X / Twitter / Google / Apple auth flows inside the WebView
                     val allowed = host.endsWith("x.com") ||
                         host.endsWith("twitter.com") ||
                         host.endsWith("twimg.com") ||
                         host.endsWith("google.com") ||
+                        host.endsWith("googleusercontent.com") ||
                         host.endsWith("apple.com") ||
                         host.endsWith("arkoselabs.com") ||
-                        host.endsWith("funcaptcha.com")
+                        host.endsWith("funcaptcha.com") ||
+                        host.endsWith("cloudflare.com")
                     return !allowed
                 }
             }
@@ -158,22 +186,35 @@ class XWebBackend(private val appContext: Context) {
         return wv
     }
 
+    private fun scheduleDomScrapes(view: WebView) {
+        val delays = longArrayOf(600L, 1800L, 3800L)
+        for (d in delays) {
+            mainHandler.postDelayed({
+                view.evaluateJavascript(XWebScripts.INSTALL_HOOK_SCRIPT, null)
+                view.evaluateJavascript(XWebScripts.SCRAPE_DOM_TWEETS_SCRIPT, null)
+            }, d)
+        }
+    }
+
     fun checkAuthCookies(currentUrl: String? = null): Boolean {
         val cm = CookieManager.getInstance()
         val cookies = cm.getCookie("https://x.com").orEmpty() + ";" +
             cm.getCookie("https://twitter.com").orEmpty()
         val hasAuth = cookies.contains("auth_token=") && cookies.contains("ct0=")
         val wasSignedIn = _status.value.isSignedIn
-        val onLoginPage = currentUrl?.contains("/i/flow/login") == true ||
-            currentUrl?.contains("/login") == true
+        val urlToCheck = currentUrl ?: _status.value.currentUrl
+        val onLoginPage = urlToCheck.contains("/i/flow/login") ||
+            urlToCheck.contains("/login") ||
+            urlToCheck.contains("/i/flow/signup")
 
         if (hasAuth && !onLoginPage) {
+            cm.flush()
             if (!wasSignedIn) {
                 _status.update {
                     it.copy(
                         isSignedIn = true,
                         isDemoMode = false,
-                        lastSyncMessage = "Signed in to X web session"
+                        lastSyncMessage = "Signed in — syncing X timeline…"
                     )
                 }
                 _events.tryEmit(BackendEvent.SignedInDetected)
@@ -194,11 +235,23 @@ class XWebBackend(private val appContext: Context) {
     fun loadHome(forceReload: Boolean = false) {
         mainHandler.post {
             val wv = getOrCreateWebView()
+            val curUrl = wv.url.orEmpty()
+            val alreadyOnHome = curUrl.contains("x.com/home") || curUrl.contains("twitter.com/home")
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Syncing X timeline…") }
-            if (forceReload || wv.url.isNullOrBlank() || !wv.url!!.contains("x.com/home")) {
+            if (!alreadyOnHome) {
                 wv.loadUrl("https://x.com/home")
-            } else {
+            } else if (forceReload) {
                 wv.reload()
+            } else {
+                // Already on /home right after SPA login — scrape immediately without wiping React state
+                scheduleDomScrapes(wv)
+                mainHandler.postDelayed({
+                    if (_homeTweets.value.isEmpty()) {
+                        wv.reload()
+                    } else {
+                        _status.update { it.copy(isLoading = false) }
+                    }
+                }, 2600L)
             }
         }
     }
@@ -211,10 +264,10 @@ class XWebBackend(private val appContext: Context) {
                 if (res != "true") {
                     wv.loadUrl("https://x.com/home")
                 }
+                scheduleDomScrapes(wv)
                 mainHandler.postDelayed({
-                    wv.evaluateJavascript(XWebScripts.SCRAPE_DOM_TWEETS_SCRIPT, null)
                     _status.update { it.copy(isLoading = false) }
-                }, 1800L)
+                }, 2200L)
             }
         }
     }
@@ -224,10 +277,10 @@ class XWebBackend(private val appContext: Context) {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading older posts…") }
             wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+            scheduleDomScrapes(wv)
             mainHandler.postDelayed({
-                wv.evaluateJavascript(XWebScripts.SCRAPE_DOM_TWEETS_SCRIPT, null)
                 _status.update { it.copy(isLoading = false) }
-            }, 2000L)
+            }, 2200L)
         }
     }
 
@@ -333,23 +386,26 @@ class XWebBackend(private val appContext: Context) {
 
     private inner class JsBridge {
         @JavascriptInterface
+        fun onUrlChanged(newUrl: String) {
+            mainHandler.post {
+                if (newUrl.isNotBlank()) {
+                    _status.update { it.copy(currentUrl = newUrl) }
+                    checkAuthCookies(newUrl)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onGraphQlPayload(opName: String, body: String) {
             scope.launch {
                 val parsed = XGraphQlParser.parseTweetsFromGraphQl(body)
                 if (parsed.isEmpty()) return@launch
 
-                when (opName) {
-                    "HomeTimeline", "HomeLatestTimeline" -> {
-                        _homeTweets.update { existing -> mergeTweets(existing, parsed) }
-                        _status.update {
-                            it.copy(
-                                isLoading = false,
-                                lastSyncMessage = "Synced ${parsed.size} posts via $opName"
-                            )
-                        }
-                    }
+                val lower = opName.lowercase()
+                val curUrl = _status.value.currentUrl
 
-                    "SearchTimeline" -> {
+                when {
+                    lower.contains("search") || curUrl.contains("/search") -> {
                         _searchTweets.update { existing -> mergeTweets(existing, parsed) }
                         _status.update {
                             it.copy(
@@ -359,12 +415,22 @@ class XWebBackend(private val appContext: Context) {
                         }
                     }
 
-                    "TweetDetail" -> {
+                    lower.contains("tweetdetail") || curUrl.contains("/status/") -> {
                         _detailTweets.update { existing -> mergeTweets(existing, parsed) }
                         _status.update {
                             it.copy(
                                 isLoading = false,
                                 lastSyncMessage = "Loaded ${parsed.size} posts in thread"
+                            )
+                        }
+                    }
+
+                    else -> {
+                        _homeTweets.update { existing -> mergeTweets(existing, parsed) }
+                        _status.update {
+                            it.copy(
+                                isLoading = false,
+                                lastSyncMessage = "Synced ${parsed.size} posts via $opName"
                             )
                         }
                     }
@@ -378,12 +444,32 @@ class XWebBackend(private val appContext: Context) {
                 val parsed = XGraphQlParser.parseDomFallbackTweets(jsonArrayString)
                 if (parsed.isEmpty()) return@launch
                 val url = _status.value.currentUrl
-                if (url.contains("/search")) {
-                    _searchTweets.update { existing -> mergeDomFallback(existing, parsed) }
-                } else if (url.contains("/status/")) {
-                    _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
-                } else {
-                    _homeTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                when {
+                    url.contains("/search") -> {
+                        _searchTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        _status.update {
+                            it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} search posts")
+                        }
+                    }
+                    url.contains("/status/") -> {
+                        _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        _status.update {
+                            it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} thread posts")
+                        }
+                    }
+                    else -> {
+                        _homeTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        _status.update {
+                            it.copy(
+                                isLoading = false,
+                                lastSyncMessage = if (it.capturedGraphQlOps > 0) {
+                                    "Synced ${parsed.size} posts"
+                                } else {
+                                    "Synced ${parsed.size} posts from X web"
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -481,7 +567,6 @@ class XWebBackend(private val appContext: Context) {
 
     private fun mergeTweets(existing: List<Tweet>, incoming: List<Tweet>): List<Tweet> {
         val map = LinkedHashMap<String, Tweet>()
-        // Keep existing order, update any matching IDs with richer incoming GraphQL data
         for (t in existing) {
             map[t.id] = t
         }
@@ -501,7 +586,6 @@ class XWebBackend(private val appContext: Context) {
         for (t in existing) {
             map[t.id] = t
         }
-        // Only add DOM tweets that GraphQL didn't already supply with richer data
         for (t in domTweets) {
             if (!map.containsKey(t.id)) {
                 map[t.id] = t

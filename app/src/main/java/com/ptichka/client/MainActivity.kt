@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -104,7 +103,69 @@ private fun PtichkaRoot(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // 1. Native Material 3 Expressive Screens
+            // 1. Single Persistent X.com WebView Host
+            // ALWAYS kept at full viewport size (fillMaxSize) so X's React virtualized timeline
+            // renders real tweets and triggers HomeTimeline GraphQL requests.
+            // When not in Sign-In or Web Backend tab, sits cleanly behind the opaque Compose UI
+            // at zIndex(0f) with alpha(0f) so it never intercepts touches or shows through.
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .zIndex(if (showWebViewFullScreen) 5f else 0f)
+                    .alpha(if (showWebViewFullScreen) 1f else 0.01f)
+            ) {
+                if (showWebViewFullScreen) {
+                    WebBackendHeader(
+                        isSignInMode = state.isInSignInWebView,
+                        status = state.backendStatus,
+                        onBackClick = {
+                            if (!viewModel.backend.goBackInWebView()) {
+                                if (state.isInSignInWebView) viewModel.cancelSignIn()
+                                else viewModel.selectAppTab(AppTab.HOME)
+                            }
+                        },
+                        onReloadClick = { viewModel.backend.reloadWebView() },
+                        onDoneClick = {
+                            if (viewModel.backend.checkAuthCookies()) {
+                                viewModel.cancelSignIn()
+                                viewModel.backend.loadHome(forceReload = false)
+                            } else {
+                                viewModel.cancelSignIn()
+                            }
+                        }
+                    )
+                }
+
+                AndroidView(
+                    factory = {
+                        val wv = viewModel.getWebView()
+                        (wv.parent as? ViewGroup)?.removeView(wv)
+                        wv.layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        wv
+                    },
+                    update = { wv ->
+                        wv.isEnabled = showWebViewFullScreen
+                        wv.isFocusable = showWebViewFullScreen
+                        wv.isFocusableInTouchMode = showWebViewFullScreen
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(bottom = if (!state.isInSignInWebView && showWebViewFullScreen) 84.dp else 0.dp)
+                )
+            }
+
+            // 2. Native Material 3 Expressive Screens (opaque foreground surface above hidden WebView)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .zIndex(2f)
+            ) {
             if (!isAuthenticatedOrDemo && !state.isInSignInWebView) {
                 SignInScreen(
                     onSignInClick = viewModel::startSignIn,
@@ -163,65 +224,11 @@ private fun PtichkaRoot(
                         )
 
                         AppTab.WEB_BACKEND -> {
-                            // Rendered by the persistent WebView layer below
+                            // Rendered by the persistent WebView layer at zIndex(5f)
                         }
                     }
                 }
             }
-
-            // 2. Single Persistent X.com WebView Host
-            // Stays mounted at 1.dp offscreen during native feed usage so X's JS/GraphQL/React
-            // session stays live; expands to full viewport during Sign-In or Web Backend view.
-            Column(
-                modifier = if (showWebViewFullScreen) {
-                    Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .zIndex(5f)
-                } else {
-                    Modifier
-                        .size(1.dp)
-                        .alpha(0.01f)
-                        .zIndex(-1f)
-                }
-            ) {
-                if (showWebViewFullScreen) {
-                    WebBackendHeader(
-                        isSignInMode = state.isInSignInWebView,
-                        status = state.backendStatus,
-                        onBackClick = {
-                            if (!viewModel.backend.goBackInWebView()) {
-                                if (state.isInSignInWebView) viewModel.cancelSignIn()
-                                else viewModel.selectAppTab(AppTab.HOME)
-                            }
-                        },
-                        onReloadClick = { viewModel.backend.reloadWebView() },
-                        onDoneClick = {
-                            if (viewModel.backend.checkAuthCookies()) {
-                                viewModel.cancelSignIn()
-                                viewModel.backend.loadHome(forceReload = true)
-                            } else {
-                                viewModel.cancelSignIn()
-                            }
-                        }
-                    )
-                }
-
-                AndroidView(
-                    factory = {
-                        val wv = viewModel.getWebView()
-                        (wv.parent as? ViewGroup)?.removeView(wv)
-                        wv.layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        wv
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(bottom = if (!state.isInSignInWebView && showWebViewFullScreen) 84.dp else 0.dp)
-                )
             }
 
             // 3. Expressive Floating Navigation Toolbar (visible on top-level tabs)
