@@ -3,6 +3,7 @@ package com.ptichka.client.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -61,6 +62,7 @@ fun SearchScreen(
     results: List<Tweet>,
     isLoading: Boolean,
     chromeVisible: Boolean,
+    autoHideBars: Boolean,
     onChromeVisibilityChanged: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
@@ -76,13 +78,17 @@ fun SearchScreen(
     val listState = rememberLazyListState()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    LaunchedEffect(listState.isScrollInProgress) {
+    LaunchedEffect(listState.isScrollInProgress, autoHideBars) {
+        if (!autoHideBars) {
+            onChromeVisibilityChanged(true)
+            return@LaunchedEffect
+        }
         if (listState.isScrollInProgress) {
             if (results.isNotEmpty()) {
                 onChromeVisibilityChanged(false)
             }
         } else {
-            delay(360L)
+            delay(75L)
             onChromeVisibilityChanged(true)
         }
     }
@@ -151,15 +157,15 @@ fun SearchScreen(
             enter = slideInVertically(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+                    stiffness = Spring.StiffnessHigh
                 )
-            ) { -it } + fadeIn(),
+            ) { -it } + fadeIn(tween(130)),
             exit = slideOutVertically(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
-            ) { -it } + fadeOut(),
+            ) { -it } + fadeOut(tween(130)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()

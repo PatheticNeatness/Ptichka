@@ -18,8 +18,8 @@ android {
         applicationId = "com.ptichka.client"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         buildConfigField("String", "GITHUB_REPO", "\"PatheticNeatness/Ptichka\"")
         buildConfigField("String", "GITHUB_REPO_URL", "\"https://github.com/PatheticNeatness/Ptichka\"")

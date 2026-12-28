@@ -227,6 +227,21 @@ object XWebScripts {
                 return '';
             };
 
+            window.__ptichkaDetectActiveTab = function() {
+                try {
+                    var tablist = document.querySelector('[data-testid="primaryColumn"] [role="tablist"]') ||
+                        document.querySelector('main [role="tablist"]');
+                    if (!tablist) return 'unknown';
+                    var tabs = tablist.querySelectorAll('[role="tab"]');
+                    for (var i = 0; i < tabs.length; i++) {
+                        if (tabs[i].getAttribute('aria-selected') === 'true') {
+                            return i === 1 ? 'following' : 'for_you';
+                        }
+                    }
+                } catch (e) {}
+                return 'unknown';
+            };
+
             // 5. Continuous throttled DOM scraper (guarantees feed populates even if SW cached API)
             window.__ptichkaScrapeNow = function() {
                 try {
@@ -358,7 +373,8 @@ object XWebScripts {
                     }
 
                     if (results.length > 0) {
-                        notifyBridge('onDomTweets', JSON.stringify(results));
+                        var activeTab = window.__ptichkaDetectActiveTab ? window.__ptichkaDetectActiveTab() : 'unknown';
+                        notifyBridge('onDomTweets', activeTab, JSON.stringify(results));
                     }
                     return results.length;
                 } catch (e) {

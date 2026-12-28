@@ -31,11 +31,26 @@ object XGraphQlParser {
     private val twitterDateFormat = SimpleDateFormat("EEE MMM dd HH:mm:ss Z yyyy", Locale.ENGLISH)
     private val shortDateFormat = SimpleDateFormat("MMM d", Locale.ENGLISH)
 
-    fun parseTweetsFromGraphQl(rawJson: String, nowMs: Long = System.currentTimeMillis()): List<Tweet> {
+    fun parseTweetsFromGraphQl(
+        rawJson: String,
+        hidePromoted: Boolean = true,
+        primaryEntryOnlyForModules: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<Tweet> {
         val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
         val collected = LinkedHashMap<String, Tweet>()
-        collectTweetResults(root, collected, nowMs)
+        collectTweetResults(
+            element = root,
+            out = collected,
+            hidePromoted = hidePromoted,
+            primaryEntryOnlyForModules = primaryEntryOnlyForModules,
+            nowMs = nowMs
+        )
         return collected.values.toList()
+    }
+
+    fun hasClearCacheInstruction(rawJson: String): Boolean {
+        return rawJson.contains("\"TimelineClearCache\"")
     }
 
     fun parseDomFallbackTweets(rawJson: String): List<Tweet> {
@@ -96,18 +111,46 @@ object XGraphQlParser {
     private fun collectTweetResults(
         element: JsonElement,
         out: LinkedHashMap<String, Tweet>,
+        hidePromoted: Boolean,
+        primaryEntryOnlyForModules: Boolean,
         nowMs: Long
     ) {
         when (element) {
             is JsonObject -> {
-                // Skip promoted / ad / recommendation entries that don't belong in the organic feed
                 val entryId = element.str("entryId").orEmpty().lowercase()
-                if (entryId.startsWith("promoted-") ||
-                    entryId.startsWith("who-to-follow") ||
+                if (entryId.startsWith("who-to-follow") ||
                     entryId.startsWith("cursor-") ||
-                    element.containsKey("promotedMetadata") ||
-                    element.containsKey("tweetPromotedMetadata")
+                    entryId.startsWith("messageprompt") ||
+                    entryId.startsWith("verticalgrid")
                 ) {
+                    return
+                }
+                if (hidePromoted && (
+                        entryId.startsWith("promoted-") ||
+                        element.containsKey("promotedMetadata") ||
+                        element.containsKey("tweetPromotedMetadata")
+                    )
+                ) {
+                    return
+                }
+
+                // For Home timelines (For you / Following), avoid flattening every nested reply
+                // inside a TimelineTimelineModule (e.g., home-conversation-*) into standalone posts.
+                val entryType = element.str("entryType")
+                if (primaryEntryOnlyForModules && entryType == "TimelineTimelineModule") {
+                    val items = element.arr("items") ?: return
+                    for (modItem in items) {
+                        val beforeSize = out.size
+                        collectTweetResults(
+                            element = modItem,
+                            out = out,
+                            hidePromoted = hidePromoted,
+                            primaryEntryOnlyForModules = true,
+                            nowMs = nowMs
+                        )
+                        // Stop after extracting the primary/root tweet of this conversation module
+                        if (out.size > beforeSize) return
+                    }
                     return
                 }
 
@@ -126,13 +169,25 @@ object XGraphQlParser {
                 }
                 for ((key, value) in element) {
                     if (key == "quoted_status_result" || key == "retweeted_status_result") continue
-                    collectTweetResults(value, out, nowMs)
+                    collectTweetResults(
+                        element = value,
+                        out = out,
+                        hidePromoted = hidePromoted,
+                        primaryEntryOnlyForModules = primaryEntryOnlyForModules,
+                        nowMs = nowMs
+                    )
                 }
             }
 
             is JsonArray -> {
                 for (child in element) {
-                    collectTweetResults(child, out, nowMs)
+                    collectTweetResults(
+                        element = child,
+                        out = out,
+                        hidePromoted = hidePromoted,
+                        primaryEntryOnlyForModules = primaryEntryOnlyForModules,
+                        nowMs = nowMs
+                    )
                 }
             }
 

@@ -13,6 +13,7 @@ import com.ptichka.client.data.ThemePreferences
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.data.UpdateChecker
 import com.ptichka.client.data.UpdateInstaller
+import com.ptichka.client.model.AppSettings
 import com.ptichka.client.model.AppTab
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
@@ -39,6 +40,7 @@ import java.io.File
 
 data class PtichkaUiState(
     val themeSettings: ThemeSettings = ThemeSettings(),
+    val appSettings: AppSettings = AppSettings(),
     val backendStatus: BackendStatus = BackendStatus(),
     val isInSignInWebView: Boolean = false,
     val selectedAppTab: AppTab = AppTab.HOME,
@@ -61,7 +63,10 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     val backend = XWebBackend(application)
 
     private val _uiState = MutableStateFlow(
-        PtichkaUiState(themeSettings = themePrefs.load())
+        PtichkaUiState(
+            themeSettings = themePrefs.load(),
+            appSettings = themePrefs.loadAppSettings()
+        )
     )
     val uiState: StateFlow<PtichkaUiState> = _uiState.asStateFlow()
 
@@ -74,6 +79,10 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     private val localDemoPosts = MutableStateFlow<List<Tweet>>(emptyList())
 
     init {
+        val initialAppSettings = _uiState.value.appSettings
+        backend.hidePromotedPosts = initialAppSettings.hidePromotedPosts
+        backend.hideInlineRepliesInFeed = initialAppSettings.hideInlineRepliesInFeed
+
         val signedIn = backend.checkAuthCookies()
         if (signedIn) {
             backend.loadHome(forceReload = true)
@@ -562,6 +571,26 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 _snackbarMessages.tryEmit(launch.reason)
             }
         }
+    }
+
+    fun updateAppSettings(next: AppSettings) {
+        val prev = _uiState.value.appSettings
+        themePrefs.saveAppSettings(next)
+        backend.hidePromotedPosts = next.hidePromotedPosts
+        backend.hideInlineRepliesInFeed = next.hideInlineRepliesInFeed
+        _uiState.update { it.copy(appSettings = next) }
+        if ((prev.hidePromotedPosts != next.hidePromotedPosts ||
+                prev.hideInlineRepliesInFeed != next.hideInlineRepliesInFeed) &&
+            !_uiState.value.backendStatus.isDemoMode &&
+            _uiState.value.backendStatus.isSignedIn
+        ) {
+            backend.loadHome(forceReload = true)
+        }
+    }
+
+    fun clearWebCacheAndResync() {
+        backend.clearWebCacheAndResync()
+        _snackbarMessages.tryEmit("Cleared X web cache — resyncing feed…")
     }
 
     fun updateThemeMode(mode: ThemeMode) {

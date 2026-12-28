@@ -71,6 +71,7 @@ import androidx.media3.common.MediaItem as ExoMediaItem
 fun MediaViewerScreen(
     payload: MediaViewerPayload,
     cookieProvider: (String) -> String,
+    defaultMuted: Boolean = false,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -94,6 +95,7 @@ fun MediaViewerScreen(
                 MediaType.VIDEO, MediaType.GIF -> VideoPlayerPage(
                     item = item,
                     isActivePage = pagerState.currentPage == page,
+                    defaultMuted = defaultMuted,
                     cookieProvider = cookieProvider
                 )
             }
@@ -256,11 +258,12 @@ private fun ZoomablePhotoPage(item: MediaItem) {
 private fun VideoPlayerPage(
     item: MediaItem,
     isActivePage: Boolean,
+    defaultMuted: Boolean,
     cookieProvider: (String) -> String
 ) {
     val context = LocalContext.current
     var isBuffering by remember(item.id) { mutableStateOf(true) }
-    var isMuted by remember(item.id) { mutableStateOf(item.type == MediaType.GIF) }
+    var isMuted by remember(item.id) { mutableStateOf(item.type == MediaType.GIF || defaultMuted) }
 
     val exoPlayer = remember(item.id, item.mediaUrl) {
         val headers = buildMap {

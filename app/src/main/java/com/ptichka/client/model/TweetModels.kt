@@ -132,6 +132,14 @@ data class ThemeSettings(
     val useDynamicColor: Boolean = false
 )
 
+@Immutable
+data class AppSettings(
+    val hidePromotedPosts: Boolean = true,
+    val hideInlineRepliesInFeed: Boolean = true,
+    val autoHideBarsOnScroll: Boolean = true,
+    val startVideosMuted: Boolean = false
+)
+
 enum class AppTab {
     HOME,
     SEARCH,

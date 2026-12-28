@@ -3,6 +3,7 @@ package com.ptichka.client.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -74,6 +75,7 @@ fun FeedScreen(
     backendStatus: BackendStatus,
     isRefreshing: Boolean,
     chromeVisible: Boolean,
+    autoHideBars: Boolean,
     onChromeVisibilityChanged: (Boolean) -> Unit,
     onSelectFeedTab: (FeedTab) -> Unit,
     onRefresh: () -> Unit,
@@ -102,24 +104,31 @@ fun FeedScreen(
         }
     }
 
-    // Hide top & bottom bars while actively scrolling; return smoothly once scrolling stops
-    LaunchedEffect(listState.isScrollInProgress) {
+    // Hide top & bottom bars while actively scrolling; return snappily once scrolling stops
+    LaunchedEffect(listState.isScrollInProgress, autoHideBars) {
+        if (!autoHideBars) {
+            onChromeVisibilityChanged(true)
+            return@LaunchedEffect
+        }
         if (listState.isScrollInProgress) {
             if (tweets.isNotEmpty()) {
                 onChromeVisibilityChanged(false)
             }
         } else {
-            delay(360L)
+            delay(75L)
             onChromeVisibilityChanged(true)
         }
     }
 
-    val hideOnDragConnection = remember(tweets.size) {
+    val hideOnDragConnection = remember(tweets.size, autoHideBars) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!autoHideBars) return Offset.Zero
                 if (source == NestedScrollSource.UserInput && tweets.isNotEmpty()) {
                     if (available.y < -6f || (available.y > 6f && listState.firstVisibleItemIndex > 0)) {
                         onChromeVisibilityChanged(false)
+                    } else if (available.y > 4f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 24) {
+                        onChromeVisibilityChanged(true)
                     }
                 }
                 return Offset.Zero
@@ -221,15 +230,15 @@ fun FeedScreen(
             enter = slideInVertically(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+                    stiffness = Spring.StiffnessHigh
                 )
-            ) { -it } + fadeIn(),
+            ) { -it } + fadeIn(tween(130)),
             exit = slideOutVertically(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
-            ) { -it } + fadeOut(),
+            ) { -it } + fadeOut(tween(130)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()

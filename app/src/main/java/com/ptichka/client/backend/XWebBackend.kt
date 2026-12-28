@@ -63,6 +63,12 @@ class XWebBackend(private val appContext: Context) {
     @Volatile
     private var activeFeedTab: FeedTab = FeedTab.FOR_YOU
 
+    @Volatile
+    var hidePromotedPosts: Boolean = true
+
+    @Volatile
+    var hideInlineRepliesInFeed: Boolean = true
+
     private val _searchTweets = MutableStateFlow<List<Tweet>>(emptyList())
     val searchTweets: StateFlow<List<Tweet>> = _searchTweets.asStateFlow()
 
@@ -403,6 +409,17 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
+    fun clearWebCacheAndResync() {
+        mainHandler.post {
+            _forYouTweets.value = emptyList()
+            _followingTweets.value = emptyList()
+            _searchTweets.value = emptyList()
+            _detailTweets.value = emptyList()
+            webView?.clearCache(true)
+            loadHome(forceReload = true)
+        }
+    }
+
     fun signOut() {
         mainHandler.post {
             CookieManager.getInstance().removeAllCookies(null)
@@ -439,14 +456,22 @@ class XWebBackend(private val appContext: Context) {
         @JavascriptInterface
         fun onGraphQlPayload(opName: String, body: String) {
             scope.launch {
-                val parsed = XGraphQlParser.parseTweetsFromGraphQl(body)
-                if (parsed.isEmpty()) return@launch
-
                 val lower = opName.lowercase()
                 val curUrl = _status.value.currentUrl
+                val isSearch = lower.contains("search") || curUrl.contains("/search")
+                val isDetail = lower.contains("tweetdetail") || curUrl.contains("/status/")
+                val isHomeTimeline = !isSearch && !isDetail
+
+                val parsed = XGraphQlParser.parseTweetsFromGraphQl(
+                    rawJson = body,
+                    hidePromoted = hidePromotedPosts,
+                    primaryEntryOnlyForModules = isHomeTimeline && hideInlineRepliesInFeed
+                )
+                if (parsed.isEmpty()) return@launch
+                val shouldReset = XGraphQlParser.hasClearCacheInstruction(body)
 
                 when {
-                    lower.contains("search") || curUrl.contains("/search") -> {
+                    isSearch -> {
                         _searchTweets.update { existing -> mergeTweets(existing, parsed) }
                         _status.update {
                             it.copy(
@@ -456,7 +481,7 @@ class XWebBackend(private val appContext: Context) {
                         }
                     }
 
-                    lower.contains("tweetdetail") || curUrl.contains("/status/") -> {
+                    isDetail -> {
                         _detailTweets.update { existing -> mergeTweets(existing, parsed) }
                         _status.update {
                             it.copy(
@@ -467,7 +492,9 @@ class XWebBackend(private val appContext: Context) {
                     }
 
                     lower.contains("homelatest") || lower.contains("following") -> {
-                        _followingTweets.update { existing -> mergeTweets(existing, parsed) }
+                        _followingTweets.update { existing ->
+                            if (shouldReset) parsed else mergeTweets(existing, parsed)
+                        }
                         _status.update {
                             it.copy(
                                 isLoading = false,
@@ -477,7 +504,9 @@ class XWebBackend(private val appContext: Context) {
                     }
 
                     lower.contains("hometimeline") || lower == "resttimeline" -> {
-                        _forYouTweets.update { existing -> mergeTweets(existing, parsed) }
+                        _forYouTweets.update { existing ->
+                            if (shouldReset) parsed else mergeTweets(existing, parsed)
+                        }
                         _status.update {
                             it.copy(
                                 isLoading = false,
@@ -490,7 +519,7 @@ class XWebBackend(private val appContext: Context) {
         }
 
         @JavascriptInterface
-        fun onDomTweets(jsonArrayString: String) {
+        fun onDomTweets(detectedTab: String, jsonArrayString: String) {
             scope.launch {
                 val parsed = XGraphQlParser.parseDomFallbackTweets(jsonArrayString)
                 if (parsed.isEmpty()) return@launch
@@ -509,17 +538,27 @@ class XWebBackend(private val appContext: Context) {
                         }
                     }
                     else -> {
-                        val targetFlow = if (activeFeedTab == FeedTab.FOLLOWING) {
+                        // Only merge DOM fallback into the tab that X Web actually has selected
+                        val targetTab = when (detectedTab) {
+                            "following" -> FeedTab.FOLLOWING
+                            "for_you" -> FeedTab.FOR_YOU
+                            else -> activeFeedTab
+                        }
+                        val targetFlow = if (targetTab == FeedTab.FOLLOWING) {
                             _followingTweets
                         } else {
                             _forYouTweets
                         }
-                        targetFlow.update { existing -> mergeDomFallback(existing, parsed) }
-                        _status.update {
-                            it.copy(
-                                isLoading = false,
-                                lastSyncMessage = "Synced ${parsed.size} ${activeFeedTab.label} posts"
-                            )
+                        // Only use DOM fallback when GraphQL hasn't already populated this tab
+                        // so we don't append noisy DOM-scraped cards into a clean GraphQL feed
+                        if (targetFlow.value.isEmpty()) {
+                            targetFlow.update { existing -> mergeDomFallback(existing, parsed) }
+                            _status.update {
+                                it.copy(
+                                    isLoading = false,
+                                    lastSyncMessage = "Synced ${parsed.size} ${targetTab.label} posts"
+                                )
+                            }
                         }
                     }
                 }

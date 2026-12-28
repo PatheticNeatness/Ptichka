@@ -21,17 +21,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -56,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import com.ptichka.client.BuildConfig
 import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.UpdateCheckState
+import com.ptichka.client.model.AppSettings
+import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
 import com.ptichka.client.model.ThemeMode
 import com.ptichka.client.model.ThemeSettings
@@ -65,10 +73,17 @@ import java.util.Locale
 @Composable
 fun SettingsSheet(
     settings: ThemeSettings,
+    appSettings: AppSettings,
+    backendStatus: BackendStatus,
     updateState: UpdateCheckState,
     onSelectMode: (ThemeMode) -> Unit,
     onSelectSeed: (ColorSeed) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
+    onUpdateAppSettings: (AppSettings) -> Unit,
+    onSignInClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onOpenWebBackend: () -> Unit,
+    onClearWebCache: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstallUpdate: (AppReleaseInfo) -> Unit,
     onInstallDownloadedUpdate: () -> Unit,
@@ -107,14 +122,224 @@ fun SettingsSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Customize Material 3 Expressive palettes and install GitHub updates directly.",
+                text = "Manage your X session, feed behavior, appearance, and updates.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(Modifier.height(20.dp))
 
-            // ---- App Updates Section ----
+            // ---- 1. Account Section ----
+            Text(
+                text = "Account",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (backendStatus.isSignedIn) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    tint = if (backendStatus.isSignedIn) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            val titleText = when {
+                                backendStatus.isSignedIn && !backendStatus.activeUserHandle.isNullOrBlank() ->
+                                    "@${backendStatus.activeUserHandle}"
+                                backendStatus.isSignedIn -> "Signed in to X"
+                                backendStatus.isDemoMode -> "Demo Preview"
+                                else -> "Not signed in"
+                            }
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            val statusLabel = when {
+                                backendStatus.isSignedIn -> "Active X Web session · ${backendStatus.capturedGraphQlOps} API ops"
+                                backendStatus.isDemoMode -> "Offline sample feed · Sign in for live X"
+                                else -> "Sign in with your X account to load feeds"
+                            }
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Status Pill
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = when {
+                                backendStatus.isSignedIn -> MaterialTheme.colorScheme.primaryContainer
+                                backendStatus.isDemoMode -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                        ) {
+                            Text(
+                                text = when {
+                                    backendStatus.isSignedIn -> "Signed in"
+                                    backendStatus.isDemoMode -> "Demo"
+                                    else -> "Signed out"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    backendStatus.isSignedIn -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    backendStatus.isDemoMode -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    if (backendStatus.isSignedIn) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenWebBackend()
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open X Web")
+                            }
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onSignOutClick()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Log out")
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        FilledTonalButton(
+                            onClick = onClearWebCache,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Clear X web cache & resync feed")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onSignInClick()
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sign in with X")
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // ---- 2. Feed & Experience Settings ----
+            Text(
+                text = "Feed & experience",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    SettingsSwitchRow(
+                        title = "Hide promoted posts",
+                        subtitle = "Filter ads and promoted items from timelines",
+                        checked = appSettings.hidePromotedPosts,
+                        onCheckedChange = { onUpdateAppSettings(appSettings.copy(hidePromotedPosts = it)) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    SettingsSwitchRow(
+                        title = "Keep For You focused",
+                        subtitle = "Hide nested conversation sub-replies in main feed",
+                        checked = appSettings.hideInlineRepliesInFeed,
+                        onCheckedChange = { onUpdateAppSettings(appSettings.copy(hideInlineRepliesInFeed = it)) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    SettingsSwitchRow(
+                        title = "Auto-hide bars on scroll",
+                        subtitle = "Temporarily hide top & bottom bars while scrolling",
+                        checked = appSettings.autoHideBarsOnScroll,
+                        onCheckedChange = { onUpdateAppSettings(appSettings.copy(autoHideBarsOnScroll = it)) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    SettingsSwitchRow(
+                        title = "Start videos muted",
+                        subtitle = "Open fullscreen videos muted by default",
+                        checked = appSettings.startVideosMuted,
+                        onCheckedChange = { onUpdateAppSettings(appSettings.copy(startVideosMuted = it)) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // ---- 3. App Updates Section ----
             Text(
                 text = "App updates",
                 style = MaterialTheme.typography.titleSmall,
@@ -380,9 +605,9 @@ fun SettingsSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Spacer(Modifier.height(18.dp))
 
-            // ---- Appearance Section ----
+            // ---- 4. Appearance Section ----
             Text(
-                text = "Theme mode",
+                text = "Appearance",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -412,7 +637,7 @@ fun SettingsSheet(
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -505,6 +730,39 @@ fun SettingsSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }
 

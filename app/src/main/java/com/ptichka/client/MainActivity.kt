@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -206,6 +207,7 @@ private fun PtichkaRoot(
                             backendStatus = state.backendStatus,
                             isRefreshing = state.isRefreshing,
                             chromeVisible = chromeVisible,
+                            autoHideBars = state.appSettings.autoHideBarsOnScroll,
                             onChromeVisibilityChanged = { chromeVisible = it },
                             onSelectFeedTab = viewModel::selectFeedTab,
                             onRefresh = viewModel::refreshFeed,
@@ -227,6 +229,7 @@ private fun PtichkaRoot(
                             results = state.searchTweets,
                             isLoading = state.backendStatus.isLoading,
                             chromeVisible = chromeVisible,
+                            autoHideBars = state.appSettings.autoHideBarsOnScroll,
                             onChromeVisibilityChanged = { chromeVisible = it },
                             onQueryChange = viewModel::updateSearchQuery,
                             onSubmitSearch = viewModel::submitSearch,
@@ -256,15 +259,15 @@ private fun PtichkaRoot(
                 enter = slideInVertically(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
+                        stiffness = Spring.StiffnessHigh
                     )
-                ) { it } + fadeIn(),
+                ) { it } + fadeIn(tween(130)),
                 exit = slideOutVertically(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMedium
                     )
-                ) { it } + fadeOut(),
+                ) { it } + fadeOut(tween(130)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(10f)
@@ -287,6 +290,7 @@ private fun PtichkaRoot(
                     MediaViewerScreen(
                         payload = payload,
                         cookieProvider = viewModel.backend::getCookieHeaderForUrl,
+                        defaultMuted = state.appSettings.startVideosMuted,
                         onDismiss = viewModel::closeMediaViewer
                     )
                 }
@@ -314,10 +318,17 @@ private fun PtichkaRoot(
             if (state.showSettingsSheet) {
                 SettingsSheet(
                     settings = state.themeSettings,
+                    appSettings = state.appSettings,
+                    backendStatus = state.backendStatus,
                     updateState = state.updateCheckState,
                     onSelectMode = viewModel::updateThemeMode,
                     onSelectSeed = viewModel::updateColorSeed,
                     onToggleDynamicColor = viewModel::updateDynamicColor,
+                    onUpdateAppSettings = viewModel::updateAppSettings,
+                    onSignInClick = viewModel::startSignIn,
+                    onSignOutClick = viewModel::signOut,
+                    onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) },
+                    onClearWebCache = viewModel::clearWebCacheAndResync,
                     onCheckForUpdates = viewModel::checkForUpdates,
                     onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
                     onInstallDownloadedUpdate = viewModel::installDownloadedUpdate,

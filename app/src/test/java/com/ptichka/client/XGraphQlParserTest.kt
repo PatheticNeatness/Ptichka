@@ -240,4 +240,70 @@ class XGraphQlParserTest {
         assertEquals("888", parsed[0].id)
         assertEquals("Actual organic post", parsed[0].text)
     }
+
+    @Test
+    fun keepsOnlyRootTweetFromHomeConversationModules() {
+        val convJson = """
+            {
+              "data": {
+                "home": {
+                  "home_timeline_urt": {
+                    "instructions": [
+                      {
+                        "type": "TimelineAddEntries",
+                        "entries": [
+                          {
+                            "entryId": "home-conversation-100",
+                            "content": {
+                              "entryType": "TimelineTimelineModule",
+                              "items": [
+                                {
+                                  "entryId": "home-conversation-100-tweet-101",
+                                  "item": {
+                                    "itemContent": {
+                                      "tweet_results": {
+                                        "result": {
+                                          "__typename": "Tweet",
+                                          "rest_id": "101",
+                                          "core": { "user_results": { "result": { "legacy": { "name": "Main Author", "screen_name": "mainauthor" } } } },
+                                          "legacy": { "id_str": "101", "full_text": "Main viral thread post" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                {
+                                  "entryId": "home-conversation-100-tweet-102",
+                                  "item": {
+                                    "itemContent": {
+                                      "tweet_results": {
+                                        "result": {
+                                          "__typename": "Tweet",
+                                          "rest_id": "102",
+                                          "core": { "user_results": { "result": { "legacy": { "name": "Random Reply", "screen_name": "replyguy" } } } },
+                                          "legacy": { "id_str": "102", "full_text": "0 reply sub-comment" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val feedParsed = XGraphQlParser.parseTweetsFromGraphQl(convJson, primaryEntryOnlyForModules = true)
+        assertEquals(1, feedParsed.size)
+        assertEquals("101", feedParsed[0].id)
+
+        val detailParsed = XGraphQlParser.parseTweetsFromGraphQl(convJson, primaryEntryOnlyForModules = false)
+        assertEquals(2, detailParsed.size)
+    }
 }
