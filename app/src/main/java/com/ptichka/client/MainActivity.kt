@@ -197,6 +197,7 @@ private fun PtichkaRoot(
                         translations = state.translations,
                         targetLanguageCode = state.translationSettings.targetLanguageCode,
                         isLoading = state.backendStatus.isLoading,
+                        statusMessage = state.backendStatus.lastSyncMessage,
                         onBack = viewModel::closeTweetDetail,
                         onLoadMoreReplies = viewModel::loadMoreReplies,
                         onAuthorClick = viewModel::openUserProfile,
@@ -207,7 +208,8 @@ private fun PtichkaRoot(
                         onTranslateClick = viewModel::translateTweet,
                         onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
                         onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
-                        onOpenReplyDetail = viewModel::openTweetDetail
+                        onOpenReplyDetail = viewModel::openTweetDetail,
+                        onFeedback = viewModel::showMessage
                     )
                 } else if (viewedProfile != null) {
                     val ownHandle = state.currentUserProfile?.handle
@@ -231,7 +233,8 @@ private fun PtichkaRoot(
                         onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
                         onTranslateClick = viewModel::translateTweet,
                         onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
-                        onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) }
+                        onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
+                        onFeedback = viewModel::showMessage
                     )
                 } else {
                     when (state.selectedAppTab) {
@@ -260,7 +263,8 @@ private fun PtichkaRoot(
                             onOpenSettingsSheet = { viewModel.setShowSettingsSheet(true) },
                             onSignInClick = viewModel::startSignIn,
                             onSignOutClick = viewModel::signOut,
-                            onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) }
+                            onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) },
+                            onFeedback = viewModel::showMessage
                         )
 
                         AppTab.SEARCH -> SearchScreen(
@@ -282,7 +286,8 @@ private fun PtichkaRoot(
                             onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
                             onTranslateClick = viewModel::translateTweet,
                             onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
-                            onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) }
+                            onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
+                            onFeedback = viewModel::showMessage
                         )
 
                         AppTab.WEB_BACKEND -> {

@@ -25,10 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +66,7 @@ import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.model.UserProfile
 import com.ptichka.client.ui.components.AvatarBadge
+import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
 import com.ptichka.client.ui.components.formatTweetText
@@ -93,8 +97,10 @@ fun UserProfileScreen(
     onTranslateClick: (Tweet) -> Unit,
     onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
+    onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var selectedFilter by rememberSaveable(profile.handle) { mutableStateOf(ProfileFeedFilter.POSTS) }
     val filteredTweets = if (selectedFilter == ProfileFeedFilter.MEDIA) {
         tweets.filter { it.media.isNotEmpty() }
@@ -164,6 +170,39 @@ fun UserProfileScreen(
                                 .align(Alignment.TopStart)
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .statusBarsPadding()
+                                .padding(12.dp)
+                                .align(Alignment.TopEnd)
+                        ) {
+                            val profileUrl = "https://x.com/${profile.handle}"
+                            IconButton(
+                                onClick = {
+                                    ShareHelper.copyToClipboard(context, profileUrl, "Profile link")
+                                    onFeedback("Profile link copied")
+                                },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Black.copy(alpha = 0.45f),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy profile link")
+                            }
+                            IconButton(
+                                onClick = {
+                                    ShareHelper.shareText(context, profileUrl, "Share profile")
+                                },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Black.copy(alpha = 0.45f),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = "Share profile")
+                            }
                         }
                     }
 
@@ -382,6 +421,7 @@ fun UserProfileScreen(
                         onTranslateClick = { onTranslateClick(tweet) },
                         onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
                         onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) },
+                        onFeedback = onFeedback,
                         modifier = Modifier.padding(horizontal = 14.dp)
                     )
                 }

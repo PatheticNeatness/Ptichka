@@ -232,6 +232,10 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun getWebView(): WebView = backend.getOrCreateWebView()
 
+    fun showMessage(message: String) {
+        _snackbarMessages.tryEmit(message)
+    }
+
     // ---- Auth & Session ----
 
     fun startSignIn() {

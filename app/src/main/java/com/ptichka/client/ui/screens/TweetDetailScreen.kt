@@ -19,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -36,11 +38,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
+import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -51,6 +55,7 @@ fun TweetDetailScreen(
     translations: Map<String, TweetTranslation>,
     targetLanguageCode: String,
     isLoading: Boolean,
+    statusMessage: String = "",
     onBack: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onAuthorClick: (TweetAuthor) -> Unit,
@@ -62,8 +67,10 @@ fun TweetDetailScreen(
     onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
     onOpenReplyDetail: (Tweet) -> Unit,
+    onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     Scaffold(
         topBar = {
             TopAppBar(
@@ -71,6 +78,23 @@ fun TweetDetailScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            ShareHelper.copyToClipboard(context, focalTweet.statusUrl, "Post link")
+                            onFeedback("Link copied to clipboard")
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy link")
+                    }
+                    IconButton(
+                        onClick = {
+                            ShareHelper.shareText(context, focalTweet.statusUrl, "Share post")
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share post")
                     }
                 }
             )
@@ -135,7 +159,8 @@ fun TweetDetailScreen(
                     onReplyClick = { onReplyClick(focalTweet) },
                     onTranslateClick = { onTranslateClick(focalTweet) },
                     onToggleTranslationOriginal = { onToggleTranslationOriginal(focalTweet.id) },
-                    onMediaClick = { items, idx -> onMediaClick(focalTweet, items, idx) }
+                    onMediaClick = { items, idx -> onMediaClick(focalTweet, items, idx) },
+                    onFeedback = onFeedback
                 )
             }
 
@@ -190,6 +215,14 @@ fun TweetDetailScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (statusMessage.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = statusMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         FilledTonalButton(
                             onClick = onLoadMoreReplies,
@@ -215,7 +248,8 @@ fun TweetDetailScreen(
                         onReplyClick = { onReplyClick(reply) },
                         onTranslateClick = { onTranslateClick(reply) },
                         onToggleTranslationOriginal = { onToggleTranslationOriginal(reply.id) },
-                        onMediaClick = { items, idx -> onMediaClick(reply, items, idx) }
+                        onMediaClick = { items, idx -> onMediaClick(reply, items, idx) },
+                        onFeedback = onFeedback
                     )
                 }
 

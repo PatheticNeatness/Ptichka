@@ -193,9 +193,7 @@ class XWebBackend(private val appContext: Context) {
                         view.evaluateJavascript(XWebScripts.AUTO_CONFIRM_RETWEET_INTENT_SCRIPT, null)
                     } else if (url != null && url.contains("/status/")) {
                         scheduleDomScrapes(view)
-                        mainHandler.postDelayed({
-                            view.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
-                        }, 1500L)
+                        view.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
                     } else if (url != null && activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true)) {
                         scheduleProfileScrapes(view)
                     } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search"))) {
@@ -399,6 +397,12 @@ class XWebBackend(private val appContext: Context) {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading thread & replies…") }
             wv.loadUrl(tweet.statusUrl)
+            // Also kick off our active TweetDetail fetch & poll scraper in parallel
+            mainHandler.postDelayed({
+                if (activeDetailTweetId == tweet.id) {
+                    wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                }
+            }, 1200L)
         }
     }
 
@@ -607,30 +611,47 @@ class XWebBackend(private val appContext: Context) {
         fun onAccountPayload(opName: String, body: String) {
             scope.launch {
                 val lower = opName.lowercase()
-                if (lower == "viewer") {
-                    val prof = XGraphQlParser.parseUserProfileFromGraphQl(body)
-                    if (prof != null) {
-                        _currentUserProfile.update { prev ->
-                            CurrentUserProfile(
-                                id = prof.id.ifBlank { prev?.id.orEmpty() },
-                                name = prof.name.ifBlank { prev?.name.orEmpty() },
-                                handle = prof.handle.ifBlank { prev?.handle.orEmpty() },
-                                email = prev?.email.orEmpty(),
-                                avatarUrl = prof.avatarUrl.ifBlank { prev?.avatarUrl.orEmpty() },
-                                bio = prof.bio.ifBlank { prev?.bio.orEmpty() },
-                                followersCount = prof.followersCount ?: prev?.followersCount,
-                                followingCount = prof.followingCount ?: prev?.followingCount,
-                                postsCount = prof.postsCount ?: prev?.postsCount,
-                                language = prev?.language.orEmpty(),
-                                isProtected = prof.isProtected,
-                                isVerified = prof.isVerified,
-                                joinedDate = prof.joinedDate.ifBlank { prev?.joinedDate.orEmpty() }
+                when {
+                    lower == "accountsettings" -> {
+                        val parsed = XGraphQlParser.parseAccountSettingsJson(body)
+                        if (parsed != null) {
+                            mergeCurrentUser(parsed)
+                        }
+                    }
+
+                    lower == "emailphoneinfo" -> {
+                        val email = XGraphQlParser.parseEmailPhoneInfoJson(body)
+                        if (email.isNotBlank()) {
+                            _currentUserProfile.update { prev ->
+                                (prev ?: CurrentUserProfile()).copy(email = email)
+                            }
+                        }
+                    }
+
+                    lower.contains("viewer") -> {
+                        val prof = XGraphQlParser.parseUserProfileFromGraphQl(body)
+                        if (prof != null) {
+                            mergeCurrentUser(
+                                CurrentUserProfile(
+                                    id = prof.id,
+                                    name = prof.name,
+                                    handle = prof.handle,
+                                    avatarUrl = prof.avatarUrl,
+                                    bio = prof.bio,
+                                    followersCount = prof.followersCount,
+                                    followingCount = prof.followingCount,
+                                    postsCount = prof.postsCount,
+                                    isProtected = prof.isProtected,
+                                    isVerified = prof.isVerified,
+                                    joinedDate = prof.joinedDate
+                                )
                             )
                         }
-                        _status.update { it.copy(activeUserHandle = prof.handle) }
                     }
-                } else {
-                    fetchCurrentUserProfile()
+
+                    else -> {
+                        fetchCurrentUserProfile()
+                    }
                 }
             }
         }
@@ -677,15 +698,17 @@ class XWebBackend(private val appContext: Context) {
             scope.launch {
                 val lower = opName.lowercase()
                 val curUrl = _status.value.currentUrl
-                val isSearch = lower.contains("search") || curUrl.contains("/search")
                 val isDetail = lower.contains("tweetdetail") ||
                     lower.contains("conversation") ||
                     lower.contains("tweetresultbyrestid") ||
                     activeDetailTweetId != null ||
                     curUrl.contains("/status/")
-                val isUserProfile = lower.contains("usertweets") ||
+                val isSearch = !isDetail && (lower.contains("search") || curUrl.contains("/search"))
+                val isUserProfile = !isDetail && !isSearch && (
+                    lower.contains("usertweets") ||
                     lower.contains("usermedia") ||
-                    (activeProfileHandle != null && !isDetail && !isSearch)
+                    activeProfileHandle != null
+                )
                 val isHomeTimeline = !isSearch && !isDetail && !isUserProfile
 
                 val parsed = XGraphQlParser.parseTweetsFromGraphQl(
@@ -930,6 +953,30 @@ class XWebBackend(private val appContext: Context) {
                     }
                 }
             }
+        }
+    }
+
+    private fun mergeCurrentUser(incoming: CurrentUserProfile) {
+        _currentUserProfile.update { prev ->
+            if (prev == null) incoming
+            else prev.copy(
+                id = incoming.id.ifBlank { prev.id },
+                name = incoming.name.ifBlank { prev.name },
+                handle = incoming.handle.ifBlank { prev.handle },
+                email = incoming.email.ifBlank { prev.email },
+                avatarUrl = incoming.avatarUrl.ifBlank { prev.avatarUrl },
+                bio = incoming.bio.ifBlank { prev.bio },
+                followersCount = incoming.followersCount ?: prev.followersCount,
+                followingCount = incoming.followingCount ?: prev.followingCount,
+                postsCount = incoming.postsCount ?: prev.postsCount,
+                language = incoming.language.ifBlank { prev.language },
+                isProtected = incoming.isProtected || prev.isProtected,
+                isVerified = incoming.isVerified || prev.isVerified,
+                joinedDate = incoming.joinedDate.ifBlank { prev.joinedDate }
+            )
+        }
+        if (incoming.handle.isNotBlank()) {
+            _status.update { it.copy(activeUserHandle = incoming.handle) }
         }
     }
 

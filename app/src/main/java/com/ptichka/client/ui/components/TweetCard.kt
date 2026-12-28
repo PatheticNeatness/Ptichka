@@ -23,11 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
@@ -36,6 +41,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +51,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -73,8 +82,11 @@ fun TweetCard(
     targetLanguageCode: String = "en",
     onAuthorClick: (TweetAuthor) -> Unit = {},
     onTranslateClick: () -> Unit = {},
-    onToggleTranslationOriginal: () -> Unit = {}
+    onToggleTranslationOriginal: () -> Unit = {},
+    onFeedback: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    var showShareMenu by remember(tweet.id) { mutableStateOf(false) }
     val cardColor = if (isFocal) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -405,9 +417,61 @@ fun TweetCard(
                 tweet.viewCount?.let { views ->
                     if (views > 0) {
                         Text(
-                            text = "${formatCompactCount(views.toInt())} views",
+                            text = formatCompactCount(views.toInt()),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Share & Copy Link pill with instant expressive menu
+                Box {
+                    ExpressiveActionPill(
+                        icon = Icons.Rounded.Share,
+                        label = "",
+                        contentDescription = "Share or copy link",
+                        active = showShareMenu,
+                        activeContainer = MaterialTheme.colorScheme.primaryContainer,
+                        activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = { showShareMenu = true }
+                    )
+
+                    DropdownMenu(
+                        expanded = showShareMenu,
+                        onDismissRequest = { showShareMenu = false },
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Copy link") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showShareMenu = false
+                                ShareHelper.copyToClipboard(context, tweet.statusUrl, "Post link")
+                                onFeedback("Link copied to clipboard")
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy embed link (fxtwitter)") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showShareMenu = false
+                                ShareHelper.copyToClipboard(context, ShareHelper.fxTwitterUrl(tweet), "Embed link")
+                                onFeedback("Embed link copied to clipboard")
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share via…") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showShareMenu = false
+                                ShareHelper.shareText(context, tweet.statusUrl, "Share post")
+                            }
                         )
                     }
                 }

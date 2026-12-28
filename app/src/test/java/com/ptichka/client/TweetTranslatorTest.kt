@@ -87,4 +87,23 @@ class TweetTranslatorTest {
         assertTrue(profile.isFollowing)
         assertTrue(profile.avatarUrl.contains("_400x400."))
     }
+
+    @Test
+    fun parsesAccountSettingsAndEmailPhoneInfo() {
+        val settingsJson = """
+            {"screen_name": "patheticneat", "language": "ru", "protected": false}
+        """.trimIndent()
+        val emailJson = """
+            {"emails": [{"email": "user@example.com", "email_verified": true}], "phone_numbers": []}
+        """.trimIndent()
+
+        val account = XGraphQlParser.parseAccountSettingsJson(settingsJson)
+        assertNotNull(account)
+        assertEquals("patheticneat", account!!.handle)
+        assertEquals("ru", account.language)
+        assertFalse(account.isProtected)
+
+        val email = XGraphQlParser.parseEmailPhoneInfoJson(emailJson)
+        assertEquals("user@example.com", email)
+    }
 }

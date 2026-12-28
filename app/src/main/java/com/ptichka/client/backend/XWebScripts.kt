@@ -71,6 +71,12 @@ object XWebScripts {
                 if (s.indexOf('/1.1/account/verify_credentials.json') !== -1) {
                     return { queryId: '', opName: 'AccountCredentials' };
                 }
+                if (s.indexOf('/1.1/users/email_phone_info.json') !== -1) {
+                    return { queryId: '', opName: 'EmailPhoneInfo' };
+                }
+                if (s.indexOf('/1.1/account/multi/list.json') !== -1) {
+                    return { queryId: '', opName: 'AccountMultiList' };
+                }
                 return null;
             }
 
@@ -82,11 +88,62 @@ object XWebScripts {
                 }
             }
 
+            // Compact huge GraphQL responses (e.g. viral TweetDetail > 1MB) right inside JS
+            // so Android's JavascriptInterface Binder limit never silently drops replies!
+            function compactGraphQlPayload(rawText) {
+                try {
+                    var parsed = JSON.parse(rawText);
+                    var items = [];
+                    var seen = {};
+                    var clearCache = rawText.indexOf('"TimelineClearCache"') !== -1;
+
+                    function walk(node) {
+                        if (!node || typeof node !== 'object') return;
+                        if (Array.isArray(node)) {
+                            for (var i = 0; i < node.length; i++) walk(node[i]);
+                            return;
+                        }
+                        if (node.promotedMetadata || node.tweetPromotedMetadata) return;
+                        if (typeof node.entryId === 'string' && node.entryId.indexOf('promoted-') === 0) return;
+                        if (node.tweet_results && node.tweet_results.result) {
+                            var r = node.tweet_results.result;
+                            var tw = (r.__typename === 'TweetWithVisibilityResults' && r.tweet) ? r.tweet : r;
+                            var tid = (tw && (tw.rest_id || (tw.legacy && tw.legacy.id_str))) || '';
+                            if (tid && !seen[tid]) {
+                                seen[tid] = true;
+                                items.push({ tweet_results: { result: r } });
+                            }
+                            return;
+                        }
+                        var keys = Object.keys(node);
+                        for (var k = 0; k < keys.length; k++) {
+                            var key = keys[k];
+                            if (key === 'quoted_status_result' || key === 'retweeted_status_result') continue;
+                            walk(node[key]);
+                        }
+                    }
+
+                    walk(parsed);
+                    if (items.length === 0) return null;
+                    return JSON.stringify({
+                        clearCache: clearCache,
+                        entries: items
+                    });
+                } catch (e) {
+                    return null;
+                }
+            }
+
             function maybeForwardPayload(opName, bodyText) {
                 if (!bodyText || bodyText.length < 20) return;
                 var opLower = String(opName || '').toLowerCase();
 
-                if (opLower === 'accountsettings' || opLower === 'accountcredentials' || opLower === 'viewer') {
+                if (opLower === 'accountsettings' ||
+                    opLower === 'accountcredentials' ||
+                    opLower === 'emailphoneinfo' ||
+                    opLower === 'accountmultilist' ||
+                    opLower === 'viewer' ||
+                    opLower.indexOf('viewer') !== -1) {
                     notifyBridge('onAccountPayload', opName, bodyText);
                     return;
                 }
@@ -113,8 +170,33 @@ object XWebScripts {
                     opLower.indexOf('conversation') !== -1 ||
                     opLower.indexOf('usertweets') !== -1;
 
-                if (isFeedOrThreadOrProfileOp && bodyText.indexOf('"tweet_results"') !== -1) {
-                    notifyBridge('onGraphQlPayload', opName || 'Timeline', bodyText);
+                var onStatusPage = false;
+                try {
+                    onStatusPage = String(window.location ? window.location.pathname : '').indexOf('/status/') !== -1;
+                } catch (e) {}
+
+                if ((isFeedOrThreadOrProfileOp || onStatusPage) && bodyText.indexOf('"tweet_results"') !== -1) {
+                    var forwardOp = opName || (onStatusPage ? 'TweetDetail' : 'Timeline');
+                    // For large payloads (e.g. TweetDetail > 120 KB), compact & send in safe 8-tweet chunks
+                    // so Android's JavascriptInterface Binder limit never drops viral reply threads
+                    if (bodyText.length > 120000) {
+                        var compacted = compactGraphQlPayload(bodyText);
+                        if (compacted) {
+                            try {
+                                var obj = JSON.parse(compacted);
+                                var list = obj.entries || [];
+                                for (var idx = 0; idx < list.length; idx += 8) {
+                                    var sliceObj = { entries: list.slice(idx, idx + 8) };
+                                    if (idx === 0 && obj.clearCache) {
+                                        sliceObj.type = 'TimelineClearCache';
+                                    }
+                                    notifyBridge('onGraphQlPayload', forwardOp, JSON.stringify(sliceObj));
+                                }
+                                return;
+                            } catch (e) {}
+                        }
+                    }
+                    notifyBridge('onGraphQlPayload', forwardOp, bodyText);
                 }
             }
 
@@ -926,10 +1008,26 @@ object XWebScripts {
     val SCROLL_TO_REPLIES_SCRIPT: String = """
         (function() {
             try {
-                window.scrollBy({ top: 680, behavior: 'instant' });
-                if (window.__ptichkaScrapeNow) {
-                    setTimeout(function() { window.__ptichkaScrapeNow(); }, 600);
-                }
+                var attempts = 0;
+                var timer = setInterval(function() {
+                    attempts++;
+                    var articles = document.querySelectorAll('article[data-testid="tweet"]');
+                    if (articles.length >= 1) {
+                        window.scrollTo(0, 760);
+                        setTimeout(function() {
+                            if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
+                            window.scrollBy(0, 720);
+                            setTimeout(function() {
+                                if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
+                            }, 550);
+                        }, 450);
+                        if (articles.length >= 2 || attempts >= 8) {
+                            clearInterval(timer);
+                        }
+                    } else if (attempts >= 16) {
+                        clearInterval(timer);
+                    }
+                }, 450);
             } catch (e) {}
         })();
     """.trimIndent()
@@ -953,14 +1051,23 @@ object XWebScripts {
                     joinedDate: ''
                 };
 
-                // 1. Read X's embedded __INITIAL_STATE__ if present
+                // 0. Extract numeric user id from twid cookie (u=123456)
+                try {
+                    var twid = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('twid') : '';
+                    var twMatch = twid.match(/u=(\d+)/);
+                    if (twMatch && twMatch[1]) {
+                        merged.id = twMatch[1];
+                    }
+                } catch (e) {}
+
+                // 1. Read X's __INITIAL_STATE__ (live or embedded inline <script> tag before React deleted it)
                 try {
                     var st = window.__INITIAL_STATE__;
                     if (st && st.session && st.session.user_id) {
-                        var uid = st.session.user_id;
+                        var uid = String(st.session.user_id);
+                        merged.id = uid;
                         var u = st.entities && st.entities.users && st.entities.users.entities && st.entities.users.entities[uid];
                         if (u) {
-                            merged.id = String(uid);
                             merged.name = u.name || merged.name;
                             merged.handle = u.screen_name || merged.handle;
                             merged.avatarUrl = u.profile_image_url_https || merged.avatarUrl;
@@ -973,6 +1080,35 @@ object XWebScripts {
                             merged.joinedDate = u.created_at || merged.joinedDate;
                         }
                     }
+                    if (!merged.handle) {
+                        var scripts = document.querySelectorAll('script');
+                        for (var si = 0; si < scripts.length; si++) {
+                            var sc = scripts[si].textContent || '';
+                            if (sc.indexOf('__INITIAL_STATE__') === -1) continue;
+                            if (merged.id) {
+                                var uidIdx = sc.indexOf('"' + merged.id + '":{');
+                                if (uidIdx !== -1) {
+                                    var snippet = sc.substring(uidIdx, uidIdx + 2400);
+                                    var snM = snippet.match(/"screen_name"\s*:\s*"([^"]+)"/);
+                                    var nmM = snippet.match(/"name"\s*:\s*"([^"]+)"/);
+                                    var avM = snippet.match(/"profile_image_url_https"\s*:\s*"([^"]+)"/);
+                                    var fcM = snippet.match(/"followers_count"\s*:\s*(\d+)/);
+                                    var frM = snippet.match(/"friends_count"\s*:\s*(\d+)/);
+                                    var stM = snippet.match(/"statuses_count"\s*:\s*(\d+)/);
+                                    if (snM) merged.handle = snM[1];
+                                    if (nmM) merged.name = nmM[1];
+                                    if (avM) merged.avatarUrl = avM[1].replace(/\\\//g, '/');
+                                    if (fcM) merged.followersCount = parseInt(fcM[1], 10);
+                                    if (frM) merged.followingCount = parseInt(frM[1], 10);
+                                    if (stM) merged.postsCount = parseInt(stM[1], 10);
+                                }
+                            }
+                            if (!merged.handle) {
+                                var anySn = sc.match(/"screen_name"\s*:\s*"([A-Za-z0-9_]{1,20})"/);
+                                if (anySn) merged.handle = anySn[1];
+                            }
+                        }
+                    }
                 } catch (e) {}
 
                 var ct0 = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('ct0') : '';
@@ -981,57 +1117,129 @@ object XWebScripts {
                         'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
                         'x-csrf-token': ct0,
                         'x-twitter-active-user': 'yes',
-                        'x-twitter-auth-type': 'OAuth2Session'
+                        'x-twitter-auth-type': 'OAuth2Session',
+                        'x-twitter-client-language': 'en'
                     };
 
-                    // 2. Fetch verify_credentials (name, handle, email, bio, counts, avatar, joined)
-                    try {
-                        var credResp = await fetch('https://x.com/i/api/1.1/account/verify_credentials.json?include_email=true&skip_status=true', {
-                            credentials: 'include',
-                            headers: headers
-                        });
-                        if (credResp.ok) {
-                            var c = await credResp.json();
-                            if (c) {
-                                merged.id = c.id_str || merged.id;
-                                merged.name = c.name || merged.name;
-                                merged.handle = c.screen_name || merged.handle;
-                                if (c.email) merged.email = c.email;
-                                merged.avatarUrl = c.profile_image_url_https || merged.avatarUrl;
-                                merged.bio = c.description || merged.bio;
-                                if (typeof c.followers_count === 'number') merged.followersCount = c.followers_count;
-                                if (typeof c.friends_count === 'number') merged.followingCount = c.friends_count;
-                                if (typeof c.statuses_count === 'number') merged.postsCount = c.statuses_count;
-                                merged.isProtected = !!c.protected;
-                                merged.isVerified = !!c.verified;
-                                merged.joinedDate = c.created_at || merged.joinedDate;
-                            }
+                    async function tryJson(urls) {
+                        for (var i = 0; i < urls.length; i++) {
+                            try {
+                                var r = await fetch(urls[i], { credentials: 'include', headers: headers });
+                                if (r.ok) return await r.json();
+                            } catch (e) {}
                         }
-                    } catch (e) {}
+                        return null;
+                    }
 
-                    // 3. Fetch account/settings.json (screen_name, language, protected, email/phone hints)
-                    try {
-                        var setResp = await fetch('https://x.com/i/api/1.1/account/settings.json', {
-                            credentials: 'include',
-                            headers: headers
-                        });
-                        if (setResp.ok) {
-                            var s = await setResp.json();
-                            if (s) {
-                                merged.handle = s.screen_name || merged.handle;
-                                merged.language = s.language || merged.language;
-                                if (typeof s.protected === 'boolean') merged.isProtected = s.protected;
+                    // 2. Fetch account/settings.json (reliable screen_name, language, protected)
+                    var settings = await tryJson([
+                        'https://x.com/i/api/1.1/account/settings.json',
+                        'https://api.x.com/1.1/account/settings.json'
+                    ]);
+                    if (settings) {
+                        if (settings.screen_name) merged.handle = settings.screen_name;
+                        if (settings.language) merged.language = settings.language;
+                        if (typeof settings.protected === 'boolean') merged.isProtected = settings.protected;
+                    }
+
+                    // 3. Fetch email_phone_info.json (real account email on X web!)
+                    var emailInfo = await tryJson([
+                        'https://x.com/i/api/1.1/users/email_phone_info.json',
+                        'https://api.x.com/1.1/users/email_phone_info.json'
+                    ]);
+                    if (emailInfo && Array.isArray(emailInfo.emails) && emailInfo.emails.length > 0) {
+                        merged.email = emailInfo.emails[0].email || merged.email;
+                    }
+
+                    // 4. Fetch account/multi/list.json (returns logged-in account name, screen_name, avatar!)
+                    var multi = await tryJson([
+                        'https://x.com/i/api/1.1/account/multi/list.json',
+                        'https://api.x.com/1.1/account/multi/list.json'
+                    ]);
+                    if (multi && Array.isArray(multi.users) && multi.users.length > 0) {
+                        var activeU = multi.users[0];
+                        for (var mi = 0; mi < multi.users.length; mi++) {
+                            if (merged.id && String(multi.users[mi].user_id) === merged.id) {
+                                activeU = multi.users[mi];
+                                break;
                             }
                         }
-                    } catch (e) {}
+                        if (activeU) {
+                            merged.id = String(activeU.user_id || merged.id);
+                            merged.name = activeU.name || merged.name;
+                            merged.handle = activeU.screen_name || merged.handle;
+                            merged.avatarUrl = activeU.avatar_image_url || merged.avatarUrl;
+                        }
+                    }
+
+                    // 5. Fetch verify_credentials as bonus source
+                    var cred = await tryJson([
+                        'https://x.com/i/api/1.1/account/verify_credentials.json?include_email=true&skip_status=true'
+                    ]);
+                    if (cred) {
+                        merged.id = cred.id_str || merged.id;
+                        merged.name = cred.name || merged.name;
+                        merged.handle = cred.screen_name || merged.handle;
+                        if (cred.email) merged.email = cred.email;
+                        merged.avatarUrl = cred.profile_image_url_https || merged.avatarUrl;
+                        merged.bio = cred.description || merged.bio;
+                        if (typeof cred.followers_count === 'number') merged.followersCount = cred.followers_count;
+                        if (typeof cred.friends_count === 'number') merged.followingCount = cred.friends_count;
+                        if (typeof cred.statuses_count === 'number') merged.postsCount = cred.statuses_count;
+                        merged.isProtected = !!cred.protected;
+                        merged.isVerified = !!cred.verified;
+                        merged.joinedDate = cred.created_at || merged.joinedDate;
+                    }
+
+                    // 6. If we have screen_name (or id) but still lack bio/followers, query live GraphQL UserByScreenName
+                    if (merged.handle && merged.followersCount === null) {
+                        if (window.__ptichkaHarvestOps) window.__ptichkaHarvestOps();
+                        var qid = window.__ptichkaOps && window.__ptichkaOps['UserByScreenName'];
+                        if (qid) {
+                            var gqlBase = window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql';
+                            var vars = encodeURIComponent(JSON.stringify({ screen_name: merged.handle, withSafetyModeUserFields: true }));
+                            var feats = encodeURIComponent(JSON.stringify({
+                                hidden_profile_subscriptions_enabled: true,
+                                responsive_web_graphql_exclude_directive_enabled: true,
+                                verified_phone_label_enabled: false,
+                                subscriptions_verification_info_is_identity_verified_enabled: true,
+                                subscriptions_verification_info_verified_since_enabled: true,
+                                highlights_tweets_tab_ui_enabled: true,
+                                responsive_web_twitter_article_notes_tab_enabled: true,
+                                creator_subscriptions_tweet_preview_api_enabled: true,
+                                responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+                                responsive_web_graphql_timeline_navigation_enabled: true
+                            }));
+                            var profResp = await tryJson([gqlBase + '/' + qid + '/UserByScreenName?variables=' + vars + '&features=' + feats]);
+                            var uRes = profResp && profResp.data && profResp.data.user && profResp.data.user.result;
+                            if (uRes) {
+                                var leg = uRes.legacy || {};
+                                var core = uRes.core || {};
+                                merged.id = uRes.rest_id || merged.id;
+                                merged.name = core.name || leg.name || merged.name;
+                                merged.handle = core.screen_name || leg.screen_name || merged.handle;
+                                merged.avatarUrl = (uRes.avatar && uRes.avatar.image_url) || leg.profile_image_url_https || merged.avatarUrl;
+                                merged.bio = leg.description || merged.bio;
+                                if (typeof leg.followers_count === 'number') merged.followersCount = leg.followers_count;
+                                if (typeof leg.friends_count === 'number') merged.followingCount = leg.friends_count;
+                                if (typeof leg.statuses_count === 'number') merged.postsCount = leg.statuses_count;
+                                merged.isVerified = !!(uRes.is_blue_verified || leg.verified);
+                                merged.joinedDate = core.created_at || leg.created_at || merged.joinedDate;
+                            }
+                        }
+                    }
                 }
 
-                // 4. DOM fallback for handle if API didn't return one
+                // 7. DOM fallback (mobile & desktop)
                 if (!merged.handle && window.__ptichkaDetectProfile) {
                     merged.handle = window.__ptichkaDetectProfile() || '';
                 }
+                if (!merged.avatarUrl) {
+                    var mobAv = document.querySelector('[data-testid="DashButton_ProfileIcon_Link"] img');
+                    if (mobAv) merged.avatarUrl = mobAv.getAttribute('src') || '';
+                }
 
-                if (merged.handle || merged.name || merged.email) {
+                if (merged.handle || merged.name || merged.email || merged.id) {
                     if (window.PtichkaBridge && window.PtichkaBridge.onCurrentUserProfile) {
                         window.PtichkaBridge.onCurrentUserProfile(JSON.stringify(merged));
                     }

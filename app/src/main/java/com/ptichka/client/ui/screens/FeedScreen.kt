@@ -97,6 +97,7 @@ fun FeedScreen(
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onOpenWebBackend: () -> Unit,
+    onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pullState = rememberPullToRefreshState()
@@ -207,7 +208,8 @@ fun FeedScreen(
                             onReplyClick = { onReplyClick(tweet) },
                             onTranslateClick = { onTranslateClick(tweet) },
                             onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
-                            onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) }
+                            onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) },
+                            onFeedback = onFeedback
                         )
                     }
 

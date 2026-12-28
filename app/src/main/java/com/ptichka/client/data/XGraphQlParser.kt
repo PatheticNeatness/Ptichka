@@ -410,6 +410,30 @@ object XGraphQlParser {
         )
     }
 
+    fun parseAccountSettingsJson(rawJson: String): CurrentUserProfile? {
+        val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
+        val screenName = obj.str("screen_name").orEmpty().removePrefix("@")
+        val language = obj.str("language").orEmpty()
+        val isProtected = obj.bool("protected") == true
+        if (screenName.isBlank() && language.isBlank()) return null
+        return CurrentUserProfile(
+            name = screenName,
+            handle = screenName,
+            language = language,
+            isProtected = isProtected
+        )
+    }
+
+    fun parseEmailPhoneInfoJson(rawJson: String): String {
+        val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return ""
+        val emails = obj.arr("emails") ?: return ""
+        for (el in emails) {
+            val e = (el as? JsonObject)?.str("email")
+            if (!e.isNullOrBlank()) return e
+        }
+        return ""
+    }
+
     fun parseCurrentUserProfileJson(rawJson: String): CurrentUserProfile? {
         val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
         val handle = obj.str("handle").orEmpty().removePrefix("@")
@@ -460,6 +484,10 @@ object XGraphQlParser {
                 val typename = element.str("__typename")
                 if (typename == "User" && (element.containsKey("legacy") || element.containsKey("core"))) {
                     return element
+                }
+                val viewerNode = element.obj("viewer")?.obj("user_results")?.obj("result")
+                if (viewerNode != null && (viewerNode.containsKey("legacy") || viewerNode.containsKey("core"))) {
+                    return viewerNode
                 }
                 val userNode = element.obj("user")?.obj("result")
                 if (userNode != null && (userNode.containsKey("legacy") || userNode.containsKey("core"))) {

@@ -79,6 +79,7 @@ fun SearchScreen(
     onTranslateClick: (Tweet) -> Unit,
     onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
+    onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val quickTopics = listOf("Material 3", "Android", "Jetpack Compose", "Design", "Photography")
@@ -158,7 +159,8 @@ fun SearchScreen(
                         onReplyClick = { onReplyClick(tweet) },
                         onTranslateClick = { onTranslateClick(tweet) },
                         onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
-                        onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) }
+                        onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) },
+                        onFeedback = onFeedback
                     )
                 }
             }
