@@ -667,4 +667,129 @@ class XGraphQlParserTest {
         assertEquals("2137431854177530107", parsed.inReplyToTweetId)
         assertEquals("IntCyberDigest", parsed.replyingTo)
     }
+
+    @Test
+    fun parsesFullTweetDetailConversationThreadWithRepliesAndAncestors() {
+        val tweetDetailJson = """
+            {
+              "data": {
+                "threaded_conversation_with_injections_v2": {
+                  "instructions": [
+                    {
+                      "type": "TimelineAddEntries",
+                      "entries": [
+                        {
+                          "entryId": "tweet-2137431854177530107",
+                          "content": {
+                            "__typename": "TimelineTimelineItem",
+                            "itemContent": {
+                              "tweet_results": {
+                                "result": {
+                                  "__typename": "Tweet",
+                                  "rest_id": "2137431854177530107",
+                                  "core": { "user_results": { "result": { "legacy": { "name": "International Cyber Digest", "screen_name": "IntCyberDigest" } } } },
+                                  "legacy": {
+                                    "id_str": "2137431854177530107",
+                                    "conversation_id_str": "2137431854177530107",
+                                    "full_text": "Part 1: Wi-Fi router flaw",
+                                    "favorite_count": 23,
+                                    "reply_count": 3,
+                                    "retweet_count": 3
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "entryId": "tweet-2137431855029010824",
+                          "content": {
+                            "__typename": "TimelineTimelineItem",
+                            "itemContent": {
+                              "tweet_results": {
+                                "result": {
+                                  "__typename": "Tweet",
+                                  "rest_id": "2137431855029010824",
+                                  "core": { "user_results": { "result": { "legacy": { "name": "International Cyber Digest", "screen_name": "IntCyberDigest" } } } },
+                                  "legacy": {
+                                    "id_str": "2137431855029010824",
+                                    "conversation_id_str": "2137431854177530107",
+                                    "in_reply_to_status_id_str": "2137431854177530107",
+                                    "in_reply_to_screen_name": "IntCyberDigest",
+                                    "full_text": "Part 2: Exploits for TP-Link and ASUS",
+                                    "favorite_count": 12,
+                                    "reply_count": 2
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "entryId": "conversationthread-9001",
+                          "content": {
+                            "__typename": "TimelineTimelineModule",
+                            "items": [
+                              {
+                                "entryId": "conversationthread-9001-tweet-9002",
+                                "item": {
+                                  "itemContent": {
+                                    "tweet_results": {
+                                      "result": {
+                                        "__typename": "Tweet",
+                                        "rest_id": "9002",
+                                        "core": { "user_results": { "result": { "legacy": { "name": "Alice", "screen_name": "alice_sec" } } } },
+                                        "legacy": {
+                                          "id_str": "9002",
+                                          "conversation_id_str": "2137431854177530107",
+                                          "in_reply_to_status_id_str": "2137431855029010824",
+                                          "in_reply_to_screen_name": "IntCyberDigest",
+                                          "full_text": "Time to patch my Archer router!",
+                                          "favorite_count": 7,
+                                          "reply_count": 1
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "entryId": "conversationthread-9001-tweet-9003",
+                                "item": {
+                                  "itemContent": {
+                                    "tweet_results": {
+                                      "result": {
+                                        "__typename": "Tweet",
+                                        "rest_id": "9003",
+                                        "core": { "user_results": { "result": { "legacy": { "name": "Bob", "screen_name": "bob_net" } } } },
+                                        "legacy": {
+                                          "id_str": "9003",
+                                          "conversation_id_str": "2137431854177530107",
+                                          "in_reply_to_status_id_str": "9002",
+                                          "in_reply_to_screen_name": "alice_sec",
+                                          "full_text": "Same here, checking firmware now.",
+                                          "favorite_count": 2
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = XGraphQlParser.parseTweetsFromGraphQl(tweetDetailJson, primaryEntryOnlyForModules = false)
+        assertEquals(4, parsed.size)
+        assertEquals(listOf("2137431854177530107", "2137431855029010824", "9002", "9003"), parsed.map { it.id })
+        assertEquals(23, parsed[0].likeCount)
+        assertEquals(7, parsed[2].likeCount)
+    }
 }

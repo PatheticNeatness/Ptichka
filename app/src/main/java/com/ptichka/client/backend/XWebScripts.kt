@@ -464,6 +464,44 @@ object XWebScripts {
                 };
             }
 
+            // 1b. Also hook Response.prototype.text and Response.prototype.json in case X cached fetch early
+            try {
+                if (typeof Response !== 'undefined' && Response.prototype) {
+                    var origRespText = Response.prototype.text;
+                    if (typeof origRespText === 'function') {
+                        Response.prototype.text = function() {
+                            var respUrl = String(this.url || '');
+                            var respOk = this.ok;
+                            var info = inspectGraphQlUrl(respUrl);
+                            var p = origRespText.apply(this, arguments);
+                            if (info && respOk) {
+                                p.then(function(txt) {
+                                    try { maybeForwardPayload(info.opName, txt); } catch (e) {}
+                                }).catch(function() {});
+                            }
+                            return p;
+                        };
+                    }
+                    var origRespJson = Response.prototype.json;
+                    if (typeof origRespJson === 'function') {
+                        Response.prototype.json = function() {
+                            var respUrl = String(this.url || '');
+                            var respOk = this.ok;
+                            var info = inspectGraphQlUrl(respUrl);
+                            var p = origRespJson.apply(this, arguments);
+                            if (info && respOk) {
+                                p.then(function(obj) {
+                                    try {
+                                        if (obj) maybeForwardPayload(info.opName, JSON.stringify(obj));
+                                    } catch (e) {}
+                                }).catch(function() {});
+                            }
+                            return p;
+                        };
+                    }
+                }
+            } catch (e) {}
+
             // 2. Patch XMLHttpRequest safely across all responseTypes
             var origOpen = XMLHttpRequest.prototype.open;
             var origSend = XMLHttpRequest.prototype.send;
@@ -724,7 +762,7 @@ object XWebScripts {
                             return 0;
                         }
 
-                        // Walk React fiber props on the article node to read exact un-localized counts & thread IDs
+                        // Walk React fiber props on the article node (scanning ALL prop values so minified prop names still match)
                         function extractReactTweet(articleNode, expectedId) {
                             try {
                                 var keys = Object.keys(articleNode);
@@ -736,37 +774,59 @@ object XWebScripts {
                                     }
                                 }
                                 if (!fiberKey) return null;
+
+                                function inspectCandidate(cand) {
+                                    if (!cand || typeof cand !== 'object') return null;
+                                    var leg = cand.legacy || cand;
+                                    if (!leg || typeof leg !== 'object') return null;
+                                    var cid = String(cand.id_str || cand.rest_id || leg.id_str || '');
+                                    if (!cid || (expectedId && cid !== expectedId)) return null;
+                                    var hasMetrics = typeof leg.favorite_count === 'number' ||
+                                        typeof leg.reply_count === 'number' ||
+                                        typeof leg.retweet_count === 'number' ||
+                                        typeof cand.favorite_count === 'number';
+                                    if (!hasMetrics) return null;
+                                    var viewsRaw = (cand.views && cand.views.count) ||
+                                        cand.views_count ||
+                                        (cand.ext_views && cand.ext_views.count) || 0;
+                                    return {
+                                        likeCount: Number(leg.favorite_count !== undefined ? leg.favorite_count : (cand.favorite_count || 0)) || 0,
+                                        replyCount: Number(leg.reply_count !== undefined ? leg.reply_count : (cand.reply_count || 0)) || 0,
+                                        retweetCount: Number(leg.retweet_count !== undefined ? leg.retweet_count : (cand.retweet_count || 0)) || 0,
+                                        quoteCount: Number(leg.quote_count !== undefined ? leg.quote_count : (cand.quote_count || 0)) || 0,
+                                        viewCount: Number(viewsRaw || 0) || 0,
+                                        inReplyToTweetId: String(leg.in_reply_to_status_id_str || cand.in_reply_to_status_id_str || ''),
+                                        conversationId: String(leg.conversation_id_str || cand.conversation_id_str || ''),
+                                        replyingTo: String(leg.in_reply_to_screen_name || cand.in_reply_to_screen_name || ''),
+                                        lang: String(leg.lang || cand.lang || '')
+                                    };
+                                }
+
                                 var node = articleNode[fiberKey];
                                 var depth = 0;
-                                while (node && depth < 22) {
+                                while (node && depth < 26) {
                                     depth++;
                                     var props = node.memoizedProps;
                                     if (props && typeof props === 'object') {
-                                        var candidates = [
-                                            props.tweet,
-                                            props.status,
-                                            props.item && props.item.content && props.item.content.tweet,
-                                            props.entry && props.entry.content && props.entry.content.tweet,
-                                            props.children && props.children.props && props.children.props.tweet
-                                        ];
-                                        for (var ci = 0; ci < candidates.length; ci++) {
-                                            var cand = candidates[ci];
-                                            if (!cand || typeof cand !== 'object') continue;
-                                            var leg = cand.legacy || cand;
-                                            var cid = String(cand.id_str || cand.rest_id || leg.id_str || '');
-                                            if (cid && (!expectedId || cid === expectedId)) {
-                                                var viewsRaw = (cand.views && cand.views.count) || cand.views_count || cand.ext_views && cand.ext_views.count || 0;
-                                                return {
-                                                    likeCount: Number(leg.favorite_count || 0) || 0,
-                                                    replyCount: Number(leg.reply_count || 0) || 0,
-                                                    retweetCount: Number(leg.retweet_count || 0) || 0,
-                                                    quoteCount: Number(leg.quote_count || 0) || 0,
-                                                    viewCount: Number(viewsRaw || 0) || 0,
-                                                    inReplyToTweetId: String(leg.in_reply_to_status_id_str || ''),
-                                                    conversationId: String(leg.conversation_id_str || ''),
-                                                    replyingTo: String(leg.in_reply_to_screen_name || ''),
-                                                    lang: String(leg.lang || '')
-                                                };
+                                        var direct = inspectCandidate(props);
+                                        if (direct) return direct;
+                                        var pKeys = Object.keys(props);
+                                        for (var pk = 0; pk < pKeys.length; pk++) {
+                                            var pv = props[pKeys[pk]];
+                                            if (!pv || typeof pv !== 'object') continue;
+                                            var hit = inspectCandidate(pv);
+                                            if (hit) return hit;
+                                            if (pv.tweet) {
+                                                var h2 = inspectCandidate(pv.tweet);
+                                                if (h2) return h2;
+                                            }
+                                            if (pv.content && pv.content.tweet) {
+                                                var h3 = inspectCandidate(pv.content.tweet);
+                                                if (h3) return h3;
+                                            }
+                                            if (pv.result) {
+                                                var h4 = inspectCandidate(pv.result);
+                                                if (h4) return h4;
                                             }
                                         }
                                     }
@@ -782,6 +842,30 @@ object XWebScripts {
                         var replyCountVal = (reactData && reactData.replyCount > 0) ? reactData.replyCount : parseCount(replyBtn);
                         var quoteCountVal = (reactData && reactData.quoteCount > 0) ? reactData.quoteCount : 0;
                         var viewCountVal = (reactData && reactData.viewCount > 0) ? reactData.viewCount : 0;
+
+                        // Fallback: parse the tweet action bar's combined aria-label (e.g. "14 replies, 87 reposts, 532 likes, 18400 views")
+                        if (likeCountVal === 0 || replyCountVal === 0 || rtCountVal === 0 || viewCountVal === 0) {
+                            var grp = art.querySelector('div[role="group"][aria-label]');
+                            if (grp) {
+                                var gLabel = grp.getAttribute('aria-label') || '';
+                                var gParts = gLabel.split(/,\s+/);
+                                for (var gp = 0; gp < gParts.length; gp++) {
+                                    var seg = gParts[gp].trim();
+                                    var segLower = seg.toLowerCase();
+                                    var segNum = parseCountText(seg);
+                                    if (segNum <= 0) continue;
+                                    if (replyCountVal === 0 && (segLower.indexOf('repl') !== -1 || segLower.indexOf('ответ') !== -1 || segLower.indexOf('komment') !== -1 || segLower.indexOf('répons') !== -1)) {
+                                        replyCountVal = segNum;
+                                    } else if (rtCountVal === 0 && (segLower.indexOf('repost') !== -1 || segLower.indexOf('retweet') !== -1 || segLower.indexOf('репост') !== -1 || segLower.indexOf('ретвит') !== -1)) {
+                                        rtCountVal = segNum;
+                                    } else if (likeCountVal === 0 && (segLower.indexOf('like') !== -1 || segLower.indexOf('нрав') !== -1 || segLower.indexOf('лайк') !== -1 || segLower.indexOf('me gusta') !== -1 || segLower.indexOf('gefällt') !== -1)) {
+                                        likeCountVal = segNum;
+                                    } else if (viewCountVal === 0 && (segLower.indexOf('view') !== -1 || segLower.indexOf('просм') !== -1)) {
+                                        viewCountVal = segNum;
+                                    }
+                                }
+                            }
+                        }
 
                         // On /status/ focal tweets, X shows likes/reposts/quotes in separate stats links
                         if (likeCountVal === 0 || rtCountVal === 0) {
@@ -1880,13 +1964,12 @@ object XWebScripts {
 
     fun navigateToTweetInSpaScript(tweetId: String, handle: String): String {
         val safeId = JSONObject.quote(tweetId)
-        val safePath = JSONObject.quote("/${handle.trim().removePrefix("@").ifBlank { "i" }}/status/$tweetId")
         return """
             (function() {
                 try {
                     var tid = $safeId;
-                    var path = $safePath;
-                    // 1. Prefer clicking the live tweet timestamp link so X's React Router fires a signed TweetDetail
+                    // ONLY click an actual live DOM tweet link so X's real React Router navigates
+                    // and triggers a signed TweetDetail request. Never fake window.history.pushState!
                     var links = document.querySelectorAll('article[data-testid="tweet"] a[href*="/status/' + tid + '"]');
                     for (var i = 0; i < links.length; i++) {
                         var href = links[i].getAttribute('href') || '';
@@ -1895,10 +1978,7 @@ object XWebScripts {
                             return 'clicked';
                         }
                     }
-                    // 2. Otherwise trigger X's SPA router via History API pushState + popstate
-                    window.history.pushState({}, '', path);
-                    window.dispatchEvent(new PopStateEvent('popstate'));
-                    return 'pushed';
+                    return 'not_found';
                 } catch (e) {
                     return 'error';
                 }

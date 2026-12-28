@@ -63,6 +63,13 @@ object FxTwitterFallback {
         }
     }
 
+    suspend fun fetchSingleTweet(handle: String, tweetId: String): Tweet? = withContext(Dispatchers.IO) {
+        val cleanId = tweetId.trim()
+        if (cleanId.isBlank() || cleanId.startsWith("local_")) return@withContext null
+        val cleanHandle = handle.trim().removePrefix("@").ifBlank { "i" }
+        fetchSingle(cleanHandle, cleanId)
+    }
+
     private fun fetchSingle(handle: String, tweetId: String): Tweet? {
         var conn: HttpURLConnection? = null
         return try {

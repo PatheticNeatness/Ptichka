@@ -8,6 +8,7 @@ import com.ptichka.client.backend.BackendEvent
 import com.ptichka.client.backend.XWebBackend
 import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.DemoFeedData
+import com.ptichka.client.data.FxTwitterFallback
 import com.ptichka.client.data.InstallLaunchResult
 import com.ptichka.client.data.SessionInstallEvent
 import com.ptichka.client.data.ThemePreferences
@@ -44,7 +45,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class PtichkaUiState(
     val themeSettings: ThemeSettings = ThemeSettings(),
@@ -99,6 +103,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     private val localLikesOverride = MutableStateFlow<Map<String, Pair<Boolean, Int>>>(emptyMap())
     private val localRetweetsOverride = MutableStateFlow<Map<String, Pair<Boolean, Int>>>(emptyMap())
     private val localDemoPosts = MutableStateFlow<List<Tweet>>(emptyList())
+    private val hydratedMetricTweetIds = ConcurrentHashMap.newKeySet<String>()
+    private val hydrationSemaphore = Semaphore(4)
     private var lastDownloadedApkPath: String? = null
     private var lastDownloadedRelease: AppReleaseInfo? = null
 
@@ -149,6 +155,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 maybeAutoTranslate(mergedHome)
+                maybeHydrateMissingMetrics(mergedHome)
             }
         }
 
@@ -196,6 +203,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 maybeAutoTranslate(mergedProfileTweets)
+                maybeHydrateMissingMetrics(mergedProfileTweets)
             }
         }
 
@@ -239,6 +247,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 tweets.map { applyOptimistic(it, likeMap, rtMap) }
             }.collect { mergedSearch ->
                 _uiState.update { it.copy(searchTweets = mergedSearch) }
+                maybeHydrateMissingMetrics(mergedSearch)
             }
         }
 
@@ -721,6 +730,39 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             state.copy(
                 translations = state.translations + (tweetId to current.copy(showOriginal = !current.showOriginal))
             )
+        }
+    }
+
+    private fun maybeHydrateMissingMetrics(tweets: List<Tweet>) {
+        if (_uiState.value.backendStatus.isDemoMode) return
+        val candidates = tweets.filter { t ->
+            !t.isDemo &&
+                !t.id.startsWith("local_") &&
+                t.likeCount == 0 &&
+                t.retweetCount == 0 &&
+                t.replyCount == 0 &&
+                t.quoteCount == 0 &&
+                hydratedMetricTweetIds.add(t.id)
+        }.take(24)
+
+        for (tweet in candidates) {
+            viewModelScope.launch {
+                hydrationSemaphore.withPermit {
+                    val hydrated = FxTwitterFallback.fetchSingleTweet(tweet.author.handle, tweet.id)
+                    if (hydrated != null && (
+                            hydrated.likeCount > 0 ||
+                            hydrated.replyCount > 0 ||
+                            hydrated.retweetCount > 0 ||
+                            hydrated.quoteCount > 0 ||
+                            hydrated.media.isNotEmpty() ||
+                            hydrated.quotedTweet != null ||
+                            hydrated.inReplyToTweetId != null
+                        )
+                    ) {
+                        backend.applyFxHydrationToFeed(hydrated)
+                    }
+                }
+            }
         }
     }
 
