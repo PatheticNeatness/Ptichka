@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -47,11 +48,14 @@ import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
+import com.ptichka.client.ui.components.formatCompactCount
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TweetDetailScreen(
     focalTweet: Tweet,
+    ancestors: List<Tweet> = emptyList(),
+    threadContinuations: List<Tweet> = emptyList(),
     replies: List<Tweet>,
     translations: Map<String, TweetTranslation>,
     targetLanguageCode: String,
@@ -146,13 +150,41 @@ fun TweetDetailScreen(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 18.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            if (ancestors.isNotEmpty()) {
+                itemsIndexed(items = ancestors, key = { _, t -> "anc_${t.id}" }) { idx, ancestor ->
+                    TweetCard(
+                        tweet = ancestor,
+                        connectTop = idx > 0,
+                        connectBottom = true,
+                        translation = translations[ancestor.id],
+                        targetLanguageCode = targetLanguageCode,
+                        canDelete = ownHandle.isNotBlank() && ancestor.author.handle.equals(ownHandle, ignoreCase = true),
+                        onDeleteClick = { onDeleteTweet(ancestor) },
+                        onCardClick = { onOpenReplyDetail(ancestor) },
+                        onAuthorClick = onAuthorClick,
+                        onQuotedTweetClick = onQuotedTweetClick,
+                        onLikeClick = { onLikeClick(ancestor) },
+                        onRepostClick = { onRepostClick(ancestor) },
+                        onQuoteClick = { onQuoteClick(ancestor) },
+                        onReplyClick = { onReplyClick(ancestor) },
+                        onTranslateClick = { onTranslateClick(ancestor) },
+                        onToggleTranslationOriginal = { onToggleTranslationOriginal(ancestor.id) },
+                        onMediaClick = { items, mIdx -> onMediaClick(ancestor, items, mIdx) },
+                        onFeedback = onFeedback
+                    )
+                }
+            }
+
             item(key = "focal_${focalTweet.id}") {
+                val hasContinuations = threadContinuations.isNotEmpty()
                 TweetCard(
                     tweet = focalTweet,
                     isFocal = true,
+                    connectTop = ancestors.isNotEmpty(),
+                    connectBottom = hasContinuations,
                     translation = translations[focalTweet.id],
                     targetLanguageCode = targetLanguageCode,
                     canDelete = ownHandle.isNotBlank() && focalTweet.author.handle.equals(ownHandle, ignoreCase = true),
@@ -167,16 +199,52 @@ fun TweetDetailScreen(
                     onTranslateClick = { onTranslateClick(focalTweet) },
                     onToggleTranslationOriginal = { onToggleTranslationOriginal(focalTweet.id) },
                     onMediaClick = { items, idx -> onMediaClick(focalTweet, items, idx) },
-                    onFeedback = onFeedback
+                    onFeedback = onFeedback,
+                    modifier = Modifier.padding(bottom = if (hasContinuations) 0.dp else 12.dp)
                 )
             }
 
+            if (threadContinuations.isNotEmpty()) {
+                itemsIndexed(items = threadContinuations, key = { _, t -> "cont_${t.id}" }) { idx, cont ->
+                    val hasNext = idx < threadContinuations.lastIndex
+                    TweetCard(
+                        tweet = cont,
+                        isFocal = true,
+                        connectTop = true,
+                        connectBottom = hasNext,
+                        translation = translations[cont.id],
+                        targetLanguageCode = targetLanguageCode,
+                        canDelete = ownHandle.isNotBlank() && cont.author.handle.equals(ownHandle, ignoreCase = true),
+                        onDeleteClick = { onDeleteTweet(cont) },
+                        onCardClick = { onOpenReplyDetail(cont) },
+                        onAuthorClick = onAuthorClick,
+                        onQuotedTweetClick = onQuotedTweetClick,
+                        onLikeClick = { onLikeClick(cont) },
+                        onRepostClick = { onRepostClick(cont) },
+                        onQuoteClick = { onQuoteClick(cont) },
+                        onReplyClick = { onReplyClick(cont) },
+                        onTranslateClick = { onTranslateClick(cont) },
+                        onToggleTranslationOriginal = { onToggleTranslationOriginal(cont.id) },
+                        onMediaClick = { items, mIdx -> onMediaClick(cont, items, mIdx) },
+                        onFeedback = onFeedback,
+                        modifier = Modifier.padding(bottom = if (hasNext) 0.dp else 12.dp)
+                    )
+                }
+            }
+
             item(key = "replies_header") {
+                val reportedTotal = focalTweet.replyCount
+                val countBadgeText = when {
+                    reportedTotal > replies.size && replies.isNotEmpty() ->
+                        "${replies.size} / ${formatCompactCount(reportedTotal)}"
+                    reportedTotal > 0 -> formatCompactCount(reportedTotal)
+                    else -> replies.size.toString()
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = "Replies",
@@ -189,7 +257,7 @@ fun TweetDetailScreen(
                         color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
                         Text(
-                            text = replies.size.toString(),
+                            text = countBadgeText,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -259,7 +327,8 @@ fun TweetDetailScreen(
                         onTranslateClick = { onTranslateClick(reply) },
                         onToggleTranslationOriginal = { onToggleTranslationOriginal(reply.id) },
                         onMediaClick = { items, idx -> onMediaClick(reply, items, idx) },
-                        onFeedback = onFeedback
+                        onFeedback = onFeedback,
+                        modifier = Modifier.padding(bottom = 12.dp)
                     )
                 }
 

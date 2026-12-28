@@ -40,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,7 +62,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.MediaType
 import com.ptichka.client.model.MediaViewerPayload
@@ -200,10 +202,22 @@ fun MediaViewerScreen(
     }
 }
 
+@kotlin.OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ZoomablePhotoPage(item: MediaItem) {
+    val context = LocalContext.current
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    val candidates = remember(item.id, item.mediaUrl, item.thumbnailUrl) {
+        buildList {
+            if (item.mediaUrl.isNotBlank()) add(item.mediaUrl)
+            val stripped = item.mediaUrl.substringBefore("?")
+            if (stripped.isNotBlank() && stripped !in this) add(stripped)
+            if (item.thumbnailUrl.isNotBlank() && item.thumbnailUrl !in this) add(item.thumbnailUrl)
+        }
+    }
+    var urlIndex by remember(item.id) { mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrElse(urlIndex) { item.mediaUrl }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -236,10 +250,19 @@ private fun ZoomablePhotoPage(item: MediaItem) {
                 }
             }
     ) {
-        AsyncImage(
-            model = item.mediaUrl,
+        SubcomposeAsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(activeUrl)
+                .crossfade(true)
+                .build(),
             contentDescription = item.altText ?: "Full screen photo",
             contentScale = ContentScale.Fit,
+            onError = {
+                if (urlIndex + 1 < candidates.size) urlIndex++
+            },
+            loading = {
+                LoadingIndicator(color = Color.White)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(

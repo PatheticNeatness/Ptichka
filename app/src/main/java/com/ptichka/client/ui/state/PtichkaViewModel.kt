@@ -59,6 +59,8 @@ data class PtichkaUiState(
     val searchQuery: String = "",
     val searchTweets: List<Tweet> = emptyList(),
     val selectedDetailTweet: Tweet? = null,
+    val detailAncestors: List<Tweet> = emptyList(),
+    val detailThreadContinuations: List<Tweet> = emptyList(),
     val detailReplies: List<Tweet> = emptyList(),
     val viewedProfile: UserProfile? = null,
     val selectedProfileSection: ProfileSection = ProfileSection.POSTS,
@@ -254,12 +256,22 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                         val updatedFocal = applyOptimistic(focal, localLikesOverride.value, localRetweetsOverride.value)
                         val demoReplies = DemoFeedData.sampleRepliesFor(updatedFocal)
                             .map { applyOptimistic(it, localLikesOverride.value, localRetweetsOverride.value) }
-                        state.copy(selectedDetailTweet = updatedFocal, detailReplies = demoReplies)
+                        state.copy(
+                            selectedDetailTweet = updatedFocal,
+                            detailAncestors = emptyList(),
+                            detailThreadContinuations = emptyList(),
+                            detailReplies = demoReplies
+                        )
                     } else {
                         val updatedFocal = mergedDetail.find { it.id == focal.id }
                             ?: applyOptimistic(focal, localLikesOverride.value, localRetweetsOverride.value)
-                        val replies = mergedDetail.filter { it.id != focal.id }
-                        state.copy(selectedDetailTweet = updatedFocal, detailReplies = replies)
+                        val split = splitThreadDetail(updatedFocal, mergedDetail)
+                        state.copy(
+                            selectedDetailTweet = updatedFocal,
+                            detailAncestors = split.ancestors,
+                            detailThreadContinuations = split.continuations,
+                            detailReplies = split.replies
+                        )
                     }
                 }
             }
@@ -477,6 +489,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 selectedDetailTweet = tweet,
+                detailAncestors = emptyList(),
+                detailThreadContinuations = emptyList(),
                 detailReplies = if (it.backendStatus.isDemoMode) DemoFeedData.sampleRepliesFor(tweet) else emptyList()
             )
         }
@@ -487,7 +501,14 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeTweetDetail() {
         backend.clearTweetDetail()
-        _uiState.update { it.copy(selectedDetailTweet = null, detailReplies = emptyList()) }
+        _uiState.update {
+            it.copy(
+                selectedDetailTweet = null,
+                detailAncestors = emptyList(),
+                detailThreadContinuations = emptyList(),
+                detailReplies = emptyList()
+            )
+        }
     }
 
     fun loadMoreReplies() {
@@ -1039,6 +1060,70 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         val next = _uiState.value.themeSettings.copy(useDynamicColor = enabled)
         themePrefs.save(next)
         _uiState.update { it.copy(themeSettings = next) }
+    }
+
+    private data class ThreadDetailSplit(
+        val ancestors: List<Tweet>,
+        val continuations: List<Tweet>,
+        val replies: List<Tweet>
+    )
+
+    private fun splitThreadDetail(focal: Tweet, allTweets: List<Tweet>): ThreadDetailSplit {
+        val byId = allTweets.associateBy { it.id }
+
+        // 1. Walk parent chain backwards via inReplyToTweetId
+        val ancestorReversed = mutableListOf<Tweet>()
+        val ancestorIds = HashSet<String>()
+        var parentId = focal.inReplyToTweetId
+        while (!parentId.isNullOrBlank() && parentId != focal.id && ancestorIds.add(parentId)) {
+            val parent = byId[parentId] ?: break
+            ancestorReversed.add(parent)
+            parentId = parent.inReplyToTweetId
+        }
+        val ancestors = ancestorReversed.reversed().toMutableList()
+
+        // Also capture any tweets that appeared strictly BEFORE focal in TweetDetail order
+        // (covers DOM fallback threads where inReplyToTweetId may be absent)
+        val focalIdx = allTweets.indexOfFirst { it.id == focal.id }
+        if (focalIdx > 0) {
+            for (i in 0 until focalIdx) {
+                val t = allTweets[i]
+                if (t.id != focal.id && ancestorIds.add(t.id)) {
+                    ancestors.add(t)
+                }
+            }
+        }
+
+        // 2. Walk author's own self-thread continuations forward from focal
+        val continuations = mutableListOf<Tweet>()
+        val continuationIds = HashSet<String>()
+        var tailId = focal.id
+        while (true) {
+            val nextSelf = allTweets.firstOrNull { candidate ->
+                candidate.id != focal.id &&
+                    candidate.id !in ancestorIds &&
+                    candidate.id !in continuationIds &&
+                    candidate.author.handle.equals(focal.author.handle, ignoreCase = true) &&
+                    (candidate.inReplyToTweetId == tailId ||
+                        (candidate.inReplyToTweetId == null &&
+                            !focal.conversationId.isNullOrBlank() &&
+                            candidate.conversationId == focal.conversationId))
+            } ?: break
+            continuations.add(nextSelf)
+            continuationIds.add(nextSelf.id)
+            tailId = nextSelf.id
+        }
+
+        // 3. Remaining tweets are replies
+        val replies = allTweets.filter {
+            it.id != focal.id && it.id !in ancestorIds && it.id !in continuationIds
+        }
+
+        return ThreadDetailSplit(
+            ancestors = ancestors,
+            continuations = continuations,
+            replies = replies
+        )
     }
 
     private fun applyOptimistic(

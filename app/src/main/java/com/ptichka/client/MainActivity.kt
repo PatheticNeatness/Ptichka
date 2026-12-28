@@ -195,6 +195,8 @@ private fun PtichkaRoot(
                 if (detailTweet != null) {
                     TweetDetailScreen(
                         focalTweet = detailTweet,
+                        ancestors = state.detailAncestors,
+                        threadContinuations = state.detailThreadContinuations,
                         replies = state.detailReplies,
                         translations = state.translations,
                         targetLanguageCode = state.translationSettings.targetLanguageCode,

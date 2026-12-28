@@ -26,6 +26,8 @@ object XWebScripts {
             }
             window.__ptichkaInstalled = true;
             window.__ptichkaOps = window.__ptichkaOps || {};
+            window.__ptichkaLastReq = window.__ptichkaLastReq || {};
+            window.__ptichkaCursors = window.__ptichkaCursors || {};
             window.__ptichkaBearer = "$X_WEB_BEARER";
             window.__ptichkaGraphQlBase = 'https://x.com/i/api/graphql';
             window.__ptichkaLastFeatures = '';
@@ -98,6 +100,100 @@ object XWebScripts {
                 }
             }
 
+            // Capture live GraphQL request parameters from BOTH GET query strings and POST JSON bodies
+            // so pagination and TweetDetail can replay X's exact current queryId + features.
+            function captureGraphQlRequest(url, method, bodyInput) {
+                try {
+                    var s = String(url || '');
+                    var info = inspectGraphQlUrl(s);
+                    if (!info || !info.opName || !info.queryId) return;
+                    recordOp(info);
+
+                    var featuresStr = '';
+                    var fieldTogglesStr = '';
+                    var m = s.match(/(https?:\/\/[^\/]+(?:\/i\/api)?\/graphql)\/([^\/?]+)\/([^\/?]+)/);
+                    var baseUrl = (m && m[1]) ? m[1] : (window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql');
+
+                    var qIdx = s.indexOf('?');
+                    if (qIdx !== -1) {
+                        var qs = s.substring(qIdx + 1).split('&');
+                        for (var i = 0; i < qs.length; i++) {
+                            var kv = qs[i].split('=');
+                            if (kv[0] === 'features' && kv[1]) {
+                                featuresStr = decodeURIComponent(kv[1]);
+                            } else if (kv[0] === 'fieldToggles' && kv[1]) {
+                                fieldTogglesStr = decodeURIComponent(kv[1]);
+                            }
+                        }
+                    }
+
+                    if (typeof bodyInput === 'string' && bodyInput.length > 2 && bodyInput.charAt(0) === '{') {
+                        try {
+                            var parsedBody = JSON.parse(bodyInput);
+                            if (parsedBody.features) {
+                                featuresStr = typeof parsedBody.features === 'string'
+                                    ? parsedBody.features
+                                    : JSON.stringify(parsedBody.features);
+                            }
+                            if (parsedBody.fieldToggles) {
+                                fieldTogglesStr = typeof parsedBody.fieldToggles === 'string'
+                                    ? parsedBody.fieldToggles
+                                    : JSON.stringify(parsedBody.fieldToggles);
+                            }
+                        } catch (e) {}
+                    }
+
+                    if (featuresStr && featuresStr.length > 20) {
+                        window.__ptichkaLastFeatures = featuresStr;
+                    }
+
+                    var meta = {
+                        opName: info.opName,
+                        queryId: info.queryId,
+                        baseUrl: baseUrl,
+                        method: String(method || 'GET').toUpperCase(),
+                        features: featuresStr || '',
+                        fieldToggles: fieldTogglesStr || ''
+                    };
+                    window.__ptichkaLastReq[info.opName] = meta;
+                    notifyBridge('onGraphQlRequestMeta', info.opName, JSON.stringify(meta));
+                } catch (e) {}
+            }
+
+            function extractBottomCursorFromObj(rootObj) {
+                var bottom = '';
+                var showMore = '';
+                function walk(node) {
+                    if (!node || typeof node !== 'object' || bottom) return;
+                    if (Array.isArray(node)) {
+                        for (var i = 0; i < node.length; i++) walk(node[i]);
+                        return;
+                    }
+                    if (node.cursorType === 'Bottom' && typeof node.value === 'string' && node.value) {
+                        bottom = node.value;
+                        return;
+                    }
+                    if ((node.cursorType === 'ShowMoreThreads' || node.cursorType === 'ShowMore') &&
+                        typeof node.value === 'string' && node.value && !showMore) {
+                        showMore = node.value;
+                    }
+                    if (typeof node.entryId === 'string' && node.entryId.indexOf('cursor-bottom-') === 0) {
+                        var v = (node.content && node.content.value) ||
+                            (node.content && node.content.itemContent && node.content.itemContent.value) || '';
+                        if (v) {
+                            bottom = v;
+                            return;
+                        }
+                    }
+                    var keys = Object.keys(node);
+                    for (var k = 0; k < keys.length; k++) {
+                        walk(node[keys[k]]);
+                    }
+                }
+                walk(rootObj);
+                return bottom || showMore || '';
+            }
+
             // Strip bloated article DraftJS bodies & tracking fields so even X Article
             // quotes and viral TweetDetail threads stay tiny (< 30 KB per chunk) over Android Binder.
             function slimTweetNode(obj) {
@@ -132,12 +228,53 @@ object XWebScripts {
                 }
             }
 
-            function compactGraphQlPayload(rawText) {
+            function compactGraphQlPayload(rawText, opName) {
                 try {
                     var parsed = JSON.parse(rawText);
                     var items = [];
                     var seen = {};
                     var clearCache = rawText.indexOf('"TimelineClearCache"') !== -1;
+                    var opLower = String(opName || '').toLowerCase();
+                    var isHomeOp = opLower.indexOf('hometimeline') !== -1 ||
+                        opLower.indexOf('homelatest') !== -1 ||
+                        opLower.indexOf('following') !== -1;
+
+                    // Capture pagination Bottom cursor before trimming payload
+                    var bottomCursor = extractBottomCursorFromObj(parsed);
+                    if (bottomCursor && opName) {
+                        window.__ptichkaCursors[opName] = bottomCursor;
+                        notifyBridge('onTimelineCursor', opName, bottomCursor);
+                    }
+
+                    function collectModuleTweets(modNode, maxItems) {
+                        var modTweets = [];
+                        function innerWalk(n) {
+                            if (!n || typeof n !== 'object' || modTweets.length >= maxItems) return;
+                            if (Array.isArray(n)) {
+                                for (var i = 0; i < n.length; i++) innerWalk(n[i]);
+                                return;
+                            }
+                            if (n.promotedMetadata || n.tweetPromotedMetadata) return;
+                            if (typeof n.entryId === 'string' && n.entryId.indexOf('promoted-') === 0) return;
+                            if (n.tweet_results && n.tweet_results.result) {
+                                var r = n.tweet_results.result;
+                                var tw = (r.__typename === 'TweetWithVisibilityResults' && r.tweet) ? r.tweet : r;
+                                var tid = (tw && (tw.rest_id || (tw.legacy && tw.legacy.id_str))) || '';
+                                if (tid && !seen[tid]) {
+                                    seen[tid] = true;
+                                    modTweets.push({ item: { itemContent: { tweet_results: { result: slimTweetNode(r) } } } });
+                                }
+                                return;
+                            }
+                            var ks = Object.keys(n);
+                            for (var j = 0; j < ks.length; j++) {
+                                if (ks[j] === 'quoted_status_result' || ks[j] === 'retweeted_status_result') continue;
+                                innerWalk(n[ks[j]]);
+                            }
+                        }
+                        innerWalk(modNode.items || []);
+                        return modTweets;
+                    }
 
                     function walk(node) {
                         if (!node || typeof node !== 'object') return;
@@ -147,6 +284,20 @@ object XWebScripts {
                         }
                         if (node.promotedMetadata || node.tweetPromotedMetadata) return;
                         if (typeof node.entryId === 'string' && node.entryId.indexOf('promoted-') === 0) return;
+
+                        // Preserve TimelineTimelineModule grouping on Home timelines so self-thread
+                        // chains (e.g. 1/2 -> 2/2 by the same author) stay linked while 3rd-party replies filter out.
+                        if (isHomeOp && node.entryType === 'TimelineTimelineModule' && Array.isArray(node.items)) {
+                            var modItems = collectModuleTweets(node, 6);
+                            if (modItems.length > 0) {
+                                items.push({
+                                    entryType: 'TimelineTimelineModule',
+                                    items: modItems
+                                });
+                            }
+                            return;
+                        }
+
                         if (node.tweet_results && node.tweet_results.result) {
                             var r = node.tweet_results.result;
                             var tw = (r.__typename === 'TweetWithVisibilityResults' && r.tweet) ? r.tweet : r;
@@ -221,15 +372,15 @@ object XWebScripts {
 
                 if ((isFeedOrThreadOrProfileOp || onStatusPage) && bodyText.indexOf('"tweet_results"') !== -1) {
                     var forwardOp = opName || (onStatusPage ? 'TweetDetail' : 'Timeline');
-                    // Compact & chunk payloads > 80 KB into 6-tweet slim slices
-                    if (bodyText.length > 80000) {
-                        var compacted = compactGraphQlPayload(bodyText);
+                    // Always compact & stream in slim 10-entry chunks when > 70 KB (also extracts bottom cursor!)
+                    if (bodyText.length > 70000) {
+                        var compacted = compactGraphQlPayload(bodyText, forwardOp);
                         if (compacted) {
                             try {
                                 var obj = JSON.parse(compacted);
                                 var list = obj.entries || [];
-                                for (var idx = 0; idx < list.length; idx += 6) {
-                                    var sliceObj = { entries: list.slice(idx, idx + 6) };
+                                for (var idx = 0; idx < list.length; idx += 10) {
+                                    var sliceObj = { entries: list.slice(idx, idx + 10) };
                                     if (idx === 0 && obj.clearCache) {
                                         sliceObj.type = 'TimelineClearCache';
                                     }
@@ -238,6 +389,15 @@ object XWebScripts {
                                 return;
                             } catch (e) {}
                         }
+                    } else {
+                        try {
+                            var smallParsed = JSON.parse(bodyText);
+                            var smallCursor = extractBottomCursorFromObj(smallParsed);
+                            if (smallCursor) {
+                                window.__ptichkaCursors[forwardOp] = smallCursor;
+                                notifyBridge('onTimelineCursor', forwardOp, smallCursor);
+                            }
+                        } catch (e) {}
                     }
                     notifyBridge('onGraphQlPayload', forwardOp, bodyText);
                 }
@@ -253,7 +413,11 @@ object XWebScripts {
                     } catch (e) {}
 
                     var info = inspectGraphQlUrl(url);
-                    if (info) recordOp(info);
+                    if (info) {
+                        var method = (init && init.method) || (input && input.method) || 'GET';
+                        var bodyArg = (init && typeof init.body === 'string') ? init.body : '';
+                        captureGraphQlRequest(url, method, bodyArg);
+                    }
 
                     try {
                         var headers = (init && init.headers) || (input && input.headers);
@@ -289,9 +453,10 @@ object XWebScripts {
             var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
 
             XMLHttpRequest.prototype.open = function(method, url) {
+                this.__ptichkaMethod = String(method || 'GET').toUpperCase();
                 this.__ptichkaUrl = String(url || '');
                 var info = inspectGraphQlUrl(this.__ptichkaUrl);
-                if (info) recordOp(info);
+                if (info) captureGraphQlRequest(this.__ptichkaUrl, this.__ptichkaMethod, '');
                 return origOpen.apply(this, arguments);
             };
 
@@ -304,10 +469,13 @@ object XWebScripts {
                 return origSetHeader.apply(this, arguments);
             };
 
-            XMLHttpRequest.prototype.send = function() {
+            XMLHttpRequest.prototype.send = function(body) {
                 var xhr = this;
                 var info = inspectGraphQlUrl(xhr.__ptichkaUrl || '');
                 if (info) {
+                    if (typeof body === 'string' && body.length > 2) {
+                        captureGraphQlRequest(xhr.__ptichkaUrl || '', xhr.__ptichkaMethod || 'POST', body);
+                    }
                     xhr.addEventListener('load', function() {
                         try {
                             if (xhr.status < 200 || xhr.status >= 300) return;
@@ -484,8 +652,22 @@ object XWebScripts {
 
                         function parseCount(el) {
                             if (!el) return 0;
-                            var label = el.getAttribute('aria-label') || el.innerText || '';
-                            var cm = label.match(/([\d,.]+)\s*([KMB])?/i);
+                            var txt = (el.innerText || '').trim();
+                            if (txt) {
+                                var tm = txt.match(/^([\d,.]+)\s*([KMB])?$/i);
+                                if (tm) {
+                                    var n = parseFloat(tm[1].replace(/,/g, ''));
+                                    if (!isNaN(n)) {
+                                        var mu = (tm[2] || '').toUpperCase();
+                                        if (mu === 'K') n *= 1000;
+                                        else if (mu === 'M') n *= 1000000;
+                                        else if (mu === 'B') n *= 1000000000;
+                                        return Math.round(n);
+                                    }
+                                }
+                            }
+                            var label = el.getAttribute('aria-label') || '';
+                            var cm = label.match(/([\d,.]+)\s*([KMB])(?![A-Za-z])/i) || label.match(/([\d,.]+)/);
                             if (!cm) return 0;
                             var num = parseFloat(cm[1].replace(/,/g, ''));
                             if (isNaN(num)) return 0;
@@ -497,17 +679,32 @@ object XWebScripts {
                         }
 
                         var media = [];
-                        var imgs = art.querySelectorAll('[data-testid="tweetPhoto"] img');
+                        var seenMedia = {};
+                        function addDomPhoto(src, alt) {
+                            if (!src || src.indexOf('pbs.twimg.com') === -1) return;
+                            if (src.indexOf('profile_images') !== -1 || src.indexOf('/emoji/') !== -1) return;
+                            var key = src.split('?')[0];
+                            if (seenMedia[key]) return;
+                            seenMedia[key] = true;
+                            media.push({
+                                type: 'photo',
+                                url: src,
+                                thumbnailUrl: src,
+                                alt: alt || ''
+                            });
+                        }
+                        var imgs = art.querySelectorAll('[data-testid="tweetPhoto"] img, a[href*="/photo/"] img, [data-testid="card.layoutLarge.media"] img, img[src*="pbs.twimg.com/media/"]');
                         for (var j = 0; j < imgs.length; j++) {
                             if (quoteBox && quoteBox.contains(imgs[j])) continue;
-                            var src = imgs[j].getAttribute('src');
-                            if (src && src.indexOf('pbs.twimg.com') !== -1) {
-                                media.push({
-                                    type: 'photo',
-                                    url: src,
-                                    thumbnailUrl: src,
-                                    alt: imgs[j].getAttribute('alt') || ''
-                                });
+                            addDomPhoto(imgs[j].getAttribute('src'), imgs[j].getAttribute('alt') || '');
+                        }
+                        if (media.length === 0) {
+                            var bgDivs = art.querySelectorAll('div[style*="pbs.twimg.com/media/"]');
+                            for (var bd = 0; bd < bgDivs.length; bd++) {
+                                if (quoteBox && quoteBox.contains(bgDivs[bd])) continue;
+                                var st = bgDivs[bd].getAttribute('style') || '';
+                                var bm = st.match(/url\(["']?(https:\/\/pbs\.twimg\.com\/media\/[^"')]+)["']?\)/);
+                                if (bm && bm[1]) addDomPhoto(bm[1], '');
                             }
                         }
                         var videos = art.querySelectorAll('video');
@@ -975,18 +1172,139 @@ object XWebScripts {
         """.trimIndent()
     }
 
-    fun fetchTweetDetailDirectScript(tweetId: String): String {
-        val safeId = JSONObject.quote(tweetId)
+    fun fetchTimelinePageScript(
+        opName: String,
+        fallbackQueryId: String,
+        method: String,
+        featuresJson: String,
+        fieldTogglesJson: String,
+        cursor: String,
+        count: Int = 25
+    ): String {
+        val safeOp = JSONObject.quote(opName)
+        val safeQid = JSONObject.quote(fallbackQueryId)
+        val safeMethod = JSONObject.quote(method.uppercase())
+        val safeFeatures = JSONObject.quote(featuresJson)
+        val safeFieldToggles = JSONObject.quote(fieldTogglesJson)
+        val safeCursor = JSONObject.quote(cursor)
         return """
             (async function() {
+                var opName = $safeOp;
+                function report(ok, status) {
+                    try {
+                        if (window.PtichkaBridge && window.PtichkaBridge.onPaginationResult) {
+                            window.PtichkaBridge.onPaginationResult(opName, !!ok, status || 0);
+                        }
+                    } catch (e) {}
+                }
                 try {
                     if (window.__ptichkaHarvestOps) window.__ptichkaHarvestOps();
                     var ct0 = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('ct0') : '';
-                    var queryId = window.__ptichkaOps && window.__ptichkaOps['TweetDetail'];
-                    if (!ct0 || !queryId) return;
+                    var saved = (window.__ptichkaLastReq && window.__ptichkaLastReq[opName]) || null;
+                    var queryId = (saved && saved.queryId) ||
+                        (window.__ptichkaOps && window.__ptichkaOps[opName]) ||
+                        $safeQid;
+                    var cursorVal = $safeCursor || (window.__ptichkaCursors && window.__ptichkaCursors[opName]) || '';
+                    if (!ct0 || !queryId || !cursorVal) {
+                        report(false, 0);
+                        return;
+                    }
 
-                    var variables = JSON.stringify({
-                        focalTweetId: $safeId,
+                    var featuresStr = (saved && saved.features) || $safeFeatures || window.__ptichkaLastFeatures || '';
+                    var featuresObj = {};
+                    if (featuresStr) {
+                        try { featuresObj = JSON.parse(featuresStr); } catch (e) {}
+                    }
+                    var variablesObj = {
+                        count: $count,
+                        cursor: cursorVal,
+                        includePromotedContent: false,
+                        latestControlAvailable: true,
+                        requestContext: 'ptr',
+                        seenTweetIds: []
+                    };
+                    var reqMethod = (saved && saved.method) || $safeMethod || 'POST';
+                    var base = (saved && saved.baseUrl) || window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql';
+                    var headers = {
+                        'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
+                        'x-csrf-token': ct0,
+                        'x-twitter-active-user': 'yes',
+                        'x-twitter-auth-type': 'OAuth2Session',
+                        'x-twitter-client-language': 'en'
+                    };
+
+                    var resp;
+                    if (reqMethod === 'POST') {
+                        headers['content-type'] = 'application/json';
+                        var bodyObj = {
+                            variables: variablesObj,
+                            features: featuresObj,
+                            queryId: queryId
+                        };
+                        var ftStr = (saved && saved.fieldToggles) || $safeFieldToggles || '';
+                        if (ftStr) {
+                            try { bodyObj.fieldToggles = JSON.parse(ftStr); } catch (e) {}
+                        }
+                        resp = await fetch(base + '/' + queryId + '/' + opName, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: headers,
+                            body: JSON.stringify(bodyObj)
+                        });
+                    } else {
+                        var url = base + '/' + queryId + '/' + opName +
+                            '?variables=' + encodeURIComponent(JSON.stringify(variablesObj)) +
+                            '&features=' + encodeURIComponent(JSON.stringify(featuresObj));
+                        resp = await fetch(url, {
+                            method: 'GET',
+                            credentials: 'include',
+                            headers: headers
+                        });
+                    }
+                    report(resp && resp.ok, resp ? resp.status : 0);
+                } catch (e) {
+                    report(false, 0);
+                }
+            })();
+        """.trimIndent()
+    }
+
+    fun fetchTweetDetailDirectScript(
+        tweetId: String,
+        fallbackQueryId: String = "",
+        featuresJson: String = "",
+        fieldTogglesJson: String = "",
+        cursor: String = ""
+    ): String {
+        val safeId = JSONObject.quote(tweetId)
+        val safeQid = JSONObject.quote(fallbackQueryId)
+        val safeFeatures = JSONObject.quote(featuresJson)
+        val safeFieldToggles = JSONObject.quote(fieldTogglesJson)
+        val safeCursor = JSONObject.quote(cursor)
+        return """
+            (async function() {
+                var tweetId = $safeId;
+                function report(ok, status) {
+                    try {
+                        if (window.PtichkaBridge && window.PtichkaBridge.onDetailFetchResult) {
+                            window.PtichkaBridge.onDetailFetchResult(tweetId, !!ok, status || 0);
+                        }
+                    } catch (e) {}
+                }
+                try {
+                    if (window.__ptichkaHarvestOps) window.__ptichkaHarvestOps();
+                    var ct0 = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('ct0') : '';
+                    var saved = (window.__ptichkaLastReq && window.__ptichkaLastReq['TweetDetail']) || null;
+                    var queryId = (saved && saved.queryId) ||
+                        (window.__ptichkaOps && window.__ptichkaOps['TweetDetail']) ||
+                        $safeQid;
+                    if (!ct0 || !queryId) {
+                        report(false, 0);
+                        return;
+                    }
+
+                    var variablesObj = {
+                        focalTweetId: tweetId,
                         with_rux_injections: false,
                         rankingMode: 'Relevance',
                         includePromotedContent: false,
@@ -994,36 +1312,61 @@ object XWebScripts {
                         withQuickPromoteEligibilityTweetFields: true,
                         withBirdwatchNotes: true,
                         withVoice: true
-                    });
-                    var features = window.__ptichkaLastFeatures || JSON.stringify({
-                        rweb_video_screen_enabled: false,
-                        profile_label_improvements_pcf_label_in_post_enabled: true,
-                        rweb_tipjar_consumption_enabled: true,
-                        responsive_web_graphql_exclude_directive_enabled: true,
-                        verified_phone_label_enabled: false,
-                        creator_subscriptions_tweet_preview_api_enabled: true,
-                        responsive_web_graphql_timeline_navigation_enabled: true,
-                        responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
-                        premium_content_api_read_enabled: false,
-                        communities_web_enable_tweet_community_results_fetch: true,
-                        c9s_tweet_anatomy_moderator_badge_enabled: true,
-                        responsive_web_grok_analyze_button_fetch_trends_enabled: false,
-                        articles_preview_enabled: true,
-                        responsive_web_edit_tweet_api_enabled: true,
-                        graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
-                        view_counts_everywhere_api_enabled: true,
-                        longform_notetweets_consumption_enabled: true,
-                        responsive_web_twitter_article_tweet_consumption_enabled: true,
-                        tweet_awards_web_tipping_enabled: false,
-                        longform_notetweets_rich_text_read_enabled: true,
-                        longform_notetweets_inline_media_enabled: true,
-                        rweb_video_timestamps_enabled: true,
-                        freedom_of_speech_not_reach_fetch_enabled: true,
-                        standardized_nudges_misinfo: true,
-                        tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
-                        responsive_web_enhance_cards_enabled: false
-                    });
-                    var fieldToggles = JSON.stringify({
+                    };
+                    var cursorVal = $safeCursor;
+                    if (cursorVal) {
+                        variablesObj.cursor = cursorVal;
+                    }
+                    var variables = JSON.stringify(variablesObj);
+
+                    // Prefer X's exact captured TweetDetail features, else merge live feature switches + defaults
+                    var features = (saved && saved.features) || $safeFeatures || '';
+                    if (!features || features.length < 20) {
+                        var defaults = {
+                            rweb_video_screen_enabled: false,
+                            profile_label_improvements_pcf_label_in_post_enabled: true,
+                            rweb_tipjar_consumption_enabled: true,
+                            responsive_web_graphql_exclude_directive_enabled: true,
+                            verified_phone_label_enabled: false,
+                            creator_subscriptions_tweet_preview_api_enabled: true,
+                            responsive_web_graphql_timeline_navigation_enabled: true,
+                            responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+                            premium_content_api_read_enabled: false,
+                            communities_web_enable_tweet_community_results_fetch: true,
+                            c9s_tweet_anatomy_moderator_badge_enabled: true,
+                            responsive_web_grok_analyze_button_fetch_trends_enabled: false,
+                            responsive_web_grok_analyze_post_followups_enabled: false,
+                            responsive_web_jetfuel_frame: false,
+                            responsive_web_grok_share_attachment_enabled: true,
+                            articles_preview_enabled: true,
+                            responsive_web_edit_tweet_api_enabled: true,
+                            graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+                            view_counts_everywhere_api_enabled: true,
+                            longform_notetweets_consumption_enabled: true,
+                            responsive_web_twitter_article_tweet_consumption_enabled: true,
+                            tweet_awards_web_tipping_enabled: false,
+                            responsive_web_grok_show_grok_translated_post: false,
+                            responsive_web_grok_analysis_button_from_backend: false,
+                            creator_subscriptions_quote_tweet_preview_enabled: false,
+                            freedom_of_speech_not_reach_fetch_enabled: true,
+                            standardized_nudges_misinfo: true,
+                            tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+                            longform_notetweets_rich_text_read_enabled: true,
+                            longform_notetweets_inline_media_enabled: true,
+                            responsive_web_grok_image_annotation_enabled: false,
+                            rweb_video_timestamps_enabled: true,
+                            responsive_web_enhance_cards_enabled: false
+                        };
+                        if (window.__ptichkaLastFeatures) {
+                            try {
+                                var live = JSON.parse(window.__ptichkaLastFeatures);
+                                var ks = Object.keys(live);
+                                for (var i = 0; i < ks.length; i++) defaults[ks[i]] = live[ks[i]];
+                            } catch (e) {}
+                        }
+                        features = JSON.stringify(defaults);
+                    }
+                    var fieldToggles = (saved && saved.fieldToggles) || $safeFieldToggles || JSON.stringify({
                         withArticleRichContentState: false,
                         withArticlePlainText: false,
                         withGrokAnalyze: false,
@@ -1031,11 +1374,12 @@ object XWebScripts {
                     });
 
                     var bases = [
-                        window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql',
+                        (saved && saved.baseUrl) || window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql',
                         'https://x.com/i/api/graphql',
                         'https://api.x.com/graphql'
                     ];
                     var tried = {};
+                    var lastStatus = 0;
                     for (var b = 0; b < bases.length; b++) {
                         var base = bases[b];
                         if (tried[base]) continue;
@@ -1056,13 +1400,17 @@ object XWebScripts {
                                     'x-twitter-client-language': 'en'
                                 }
                             });
-                            if (resp.ok) {
-                                // Window fetch hook already intercepts & forwards this automatically!
+                            lastStatus = resp ? resp.status : 0;
+                            if (resp && resp.ok) {
+                                report(true, lastStatus);
                                 return;
                             }
                         } catch (e) {}
                     }
-                } catch (e) {}
+                    report(false, lastStatus);
+                } catch (e) {
+                    report(false, 0);
+                }
             })();
         """.trimIndent()
     }
@@ -1356,7 +1704,24 @@ object XWebScripts {
 
     val SCROLL_FEED_SCRIPT: String = """
         (function() {
-            window.scrollBy({ top: 2200, behavior: 'smooth' });
+            try {
+                var step = 0;
+                var timer = setInterval(function() {
+                    step++;
+                    var docHeight = Math.max(
+                        document.body ? document.body.scrollHeight : 0,
+                        document.documentElement ? document.documentElement.scrollHeight : 0,
+                        3000
+                    );
+                    if (step === 1) {
+                        window.scrollTo(0, Math.max(window.scrollY + 2400, docHeight - 900));
+                    } else {
+                        window.scrollTo(0, docHeight);
+                    }
+                    if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
+                    if (step >= 3) clearInterval(timer);
+                }, 420);
+            } catch (e) {}
         })();
     """.trimIndent()
 

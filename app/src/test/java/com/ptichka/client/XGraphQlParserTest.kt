@@ -429,7 +429,7 @@ class XGraphQlParserTest {
         assertTrue(qt.text.contains("Neuroplasticity"))
         assertTrue(qt.text.contains("neural pathways"))
         assertEquals(1, qt.media.size)
-        assertEquals("https://pbs.twimg.com/media/article_cover.jpg", qt.media.first().mediaUrl)
+        assertEquals("https://pbs.twimg.com/media/article_cover.jpg?name=large", qt.media.first().mediaUrl)
     }
 
     @Test
@@ -463,5 +463,165 @@ class XGraphQlParserTest {
         assertEquals("Quoted thread summary", qt.text)
         assertEquals(1, qt.media.size)
         assertEquals("https://pbs.twimg.com/media/q_cover.jpg", qt.media.first().mediaUrl)
+    }
+
+    @Test
+    fun keepsSelfThreadChainInHomeModuleWhileFilteringThirdPartyReplies() {
+        val threadJson = """
+            {
+              "data": {
+                "home": {
+                  "home_timeline_urt": {
+                    "instructions": [
+                      {
+                        "type": "TimelineAddEntries",
+                        "entries": [
+                          {
+                            "entryId": "home-conversation-2137431854177530107",
+                            "content": {
+                              "entryType": "TimelineTimelineModule",
+                              "items": [
+                                {
+                                  "item": {
+                                    "itemContent": {
+                                      "tweet_results": {
+                                        "result": {
+                                          "__typename": "Tweet",
+                                          "rest_id": "2137431854177530107",
+                                          "core": { "user_results": { "result": { "legacy": { "name": "International Cyber Digest", "screen_name": "IntCyberDigest" } } } },
+                                          "legacy": {
+                                            "id_str": "2137431854177530107",
+                                            "conversation_id_str": "2137431854177530107",
+                                            "full_text": "Part 1 of the router vulnerability report"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                {
+                                  "item": {
+                                    "itemContent": {
+                                      "tweet_results": {
+                                        "result": {
+                                          "__typename": "Tweet",
+                                          "rest_id": "2137431855029010824",
+                                          "core": { "user_results": { "result": { "legacy": { "name": "International Cyber Digest", "screen_name": "IntCyberDigest" } } } },
+                                          "legacy": {
+                                            "id_str": "2137431855029010824",
+                                            "conversation_id_str": "2137431854177530107",
+                                            "in_reply_to_status_id_str": "2137431854177530107",
+                                            "in_reply_to_screen_name": "IntCyberDigest",
+                                            "full_text": "Part 2: He built working exploits for TP-Link and ASUS."
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                {
+                                  "item": {
+                                    "itemContent": {
+                                      "tweet_results": {
+                                        "result": {
+                                          "__typename": "Tweet",
+                                          "rest_id": "2137431999999999999",
+                                          "core": { "user_results": { "result": { "legacy": { "name": "Random Commenter", "screen_name": "randomuser" } } } },
+                                          "legacy": {
+                                            "id_str": "2137431999999999999",
+                                            "conversation_id_str": "2137431854177530107",
+                                            "in_reply_to_status_id_str": "2137431855029010824",
+                                            "in_reply_to_screen_name": "IntCyberDigest",
+                                            "full_text": "Whoa scary!"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "entryId": "cursor-bottom-123",
+                            "content": {
+                              "cursorType": "Bottom",
+                              "value": "DAABCgABGcursorBottomToken999"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val feedParsed = XGraphQlParser.parseTweetsFromGraphQl(threadJson, primaryEntryOnlyForModules = true)
+        assertEquals(2, feedParsed.size)
+        assertEquals("2137431854177530107", feedParsed[0].id)
+        assertEquals("2137431855029010824", feedParsed[1].id)
+        assertEquals("2137431854177530107", feedParsed[1].inReplyToTweetId)
+        assertEquals("2137431854177530107", feedParsed[1].conversationId)
+
+        val cursor = XGraphQlParser.extractBottomCursor(threadJson)
+        assertEquals("DAABCgABGcursorBottomToken999", cursor)
+    }
+
+    @Test
+    fun normalizesTwitterPhotoUrlsWithoutDoubleQueryParamsAndParsesCardPhotos() {
+        assertEquals(
+            "https://pbs.twimg.com/media/Abc123.jpg?name=large",
+            XGraphQlParser.normalizeTwitterPhotoUrl("https://pbs.twimg.com/media/Abc123.jpg")
+        )
+        assertEquals(
+            "https://pbs.twimg.com/media/Abc123.png?name=large",
+            XGraphQlParser.normalizeTwitterPhotoUrl("https://pbs.twimg.com/media/Abc123.png")
+        )
+        assertEquals(
+            "https://pbs.twimg.com/media/Abc123?format=jpg&name=large",
+            XGraphQlParser.normalizeTwitterPhotoUrl("https://pbs.twimg.com/media/Abc123?format=jpg")
+        )
+        assertEquals(
+            "https://pbs.twimg.com/media/Abc123?format=webp&name=medium",
+            XGraphQlParser.normalizeTwitterPhotoUrl("https://pbs.twimg.com/media/Abc123?format=webp&name=medium")
+        )
+
+        val cardPhotoJson = """
+            {
+              "data": {
+                "tweet_results": {
+                  "result": {
+                    "__typename": "Tweet",
+                    "rest_id": "7770001",
+                    "core": { "user_results": { "result": { "legacy": { "name": "News", "screen_name": "newsdesk" } } } },
+                    "legacy": { "id_str": "7770001", "full_text": "Breaking report on Wi-Fi routers" },
+                    "card": {
+                      "legacy": {
+                        "binding_values": [
+                          {
+                            "key": "summary_photo_image_large",
+                            "value": {
+                              "image_value": {
+                                "url": "https://pbs.twimg.com/card_img/12345/card.jpg",
+                                "width": 1200,
+                                "height": 630
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val tweets = XGraphQlParser.parseTweetsFromGraphQl(cardPhotoJson)
+        assertEquals(1, tweets.size)
+        assertEquals(1, tweets.first().media.size)
+        assertEquals("https://pbs.twimg.com/card_img/12345/card.jpg", tweets.first().media.first().mediaUrl)
     }
 }

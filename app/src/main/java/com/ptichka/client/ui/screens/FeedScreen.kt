@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,7 +50,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -113,6 +117,25 @@ fun FeedScreen(
         onChromeVisibilityChanged(true)
         if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
             listState.scrollToItem(0)
+        }
+    }
+
+    // Automatic infinite scroll when nearing the end of the timeline
+    var lastAutoLoadMs by remember { mutableLongStateOf(0L) }
+    val shouldAutoLoadMore by remember(tweets.size, backendStatus.isLoading) {
+        derivedStateOf {
+            if (tweets.size < 4 || backendStatus.isLoading) return@derivedStateOf false
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= tweets.size - 3
+        }
+    }
+    LaunchedEffect(shouldAutoLoadMore, tweets.size) {
+        if (shouldAutoLoadMore) {
+            val now = System.currentTimeMillis()
+            if (now - lastAutoLoadMs >= 3200L) {
+                lastAutoLoadMs = now
+                onLoadMore()
+            }
         }
     }
 
@@ -196,15 +219,21 @@ fun FeedScreen(
                         top = statusBarTop + 134.dp,
                         bottom = 114.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(items = tweets, key = { it.id }) { tweet ->
+                    itemsIndexed(items = tweets, key = { _, t -> t.id }) { index, tweet ->
+                        val prev = tweets.getOrNull(index - 1)
+                        val next = tweets.getOrNull(index + 1)
+                        val connectTop = prev != null && isChainedThreadPair(prev, tweet)
+                        val connectBottom = next != null && isChainedThreadPair(tweet, next)
                         val canDelete = ownHandle.isNotBlank() &&
                             tweet.repostedBy == null &&
                             tweet.author.handle.equals(ownHandle, ignoreCase = true)
                         TweetCard(
                             tweet = tweet,
+                            connectTop = connectTop,
+                            connectBottom = connectBottom,
                             translation = translations[tweet.id],
                             targetLanguageCode = targetLanguageCode,
                             canDelete = canDelete,
@@ -219,7 +248,8 @@ fun FeedScreen(
                             onTranslateClick = { onTranslateClick(tweet) },
                             onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
                             onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) },
-                            onFeedback = onFeedback
+                            onFeedback = onFeedback,
+                            modifier = Modifier.padding(bottom = if (connectBottom) 0.dp else 12.dp)
                         )
                     }
 
@@ -342,6 +372,19 @@ fun FeedScreen(
             }
         }
     }
+}
+
+private fun isChainedThreadPair(prev: Tweet, next: Tweet): Boolean {
+    if (!next.inReplyToTweetId.isNullOrBlank() && next.inReplyToTweetId == prev.id) {
+        return true
+    }
+    if (!prev.conversationId.isNullOrBlank() &&
+        prev.conversationId == next.conversationId &&
+        prev.author.handle.equals(next.author.handle, ignoreCase = true)
+    ) {
+        return true
+    }
+    return false
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

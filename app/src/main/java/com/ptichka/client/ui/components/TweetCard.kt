@@ -1,6 +1,7 @@
 package com.ptichka.client.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Link
@@ -82,6 +85,8 @@ fun TweetCard(
     onMediaClick: (List<MediaItem>, Int) -> Unit,
     modifier: Modifier = Modifier,
     isFocal: Boolean = false,
+    connectTop: Boolean = false,
+    connectBottom: Boolean = false,
     translation: TweetTranslation? = null,
     targetLanguageCode: String = "en",
     onAuthorClick: (TweetAuthor) -> Unit = {},
@@ -95,6 +100,11 @@ fun TweetCard(
     val context = LocalContext.current
     var showShareMenu by remember(tweet.id) { mutableStateOf(false) }
     var showDeleteConfirm by remember(tweet.id) { mutableStateOf(false) }
+    var isTextExpanded by remember(tweet.id, isFocal) { mutableStateOf(isFocal) }
+    var hasTextOverflow by remember(tweet.id, tweet.text) { mutableStateOf(false) }
+    val isLongTextCandidate = !isFocal && (
+        tweet.text.length > 320 || tweet.text.count { it == '\n' } >= 6
+    )
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -129,23 +139,53 @@ fun TweetCard(
 
     val isForeign = TweetTranslator.isForeignLanguage(tweet.lang, targetLanguageCode)
     val showTranslateTrigger = tweet.text.isNotBlank() && (isForeign || isFocal || translation != null)
+    val topRadius = if (connectTop) 14.dp else 26.dp
+    val bottomRadius = if (connectBottom) 14.dp else 26.dp
+    val connectorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
 
-    Surface(
-        onClick = onCardClick,
-        shape = RoundedCornerShape(26.dp),
-        color = cardColor,
-        tonalElevation = if (isFocal) 2.dp else 0.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        ),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (connectTop) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 36.dp)
+                    .width(3.dp)
+                    .height(10.dp)
+                    .background(connectorColor, RoundedCornerShape(2.dp))
+            )
+        }
+
+        Surface(
+            onClick = onCardClick,
+            shape = RoundedCornerShape(
+                topStart = topRadius,
+                topEnd = topRadius,
+                bottomStart = bottomRadius,
+                bottomEnd = bottomRadius
+            ),
+            color = cardColor,
+            tonalElevation = if (isFocal) 2.dp else 0.dp,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (connectTop || connectBottom) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                }
+            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
             if (!tweet.repostedBy.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -246,8 +286,43 @@ fun TweetCard(
                     } else {
                         MaterialTheme.typography.bodyLarge
                     },
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (isTextExpanded) Int.MAX_VALUE else 8,
+                    overflow = if (isTextExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    onTextLayout = { layoutResult ->
+                        if (!isTextExpanded) {
+                            hasTextOverflow = layoutResult.hasVisualOverflow || layoutResult.didOverflowHeight
+                        }
+                    }
                 )
+
+                if (!isFocal && (hasTextOverflow || (isLongTextCandidate && isTextExpanded))) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { isTextExpanded = !isTextExpanded }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (isTextExpanded) "Show less" else "Load more",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (isTextExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Translation trigger / inline translation card
@@ -533,6 +608,17 @@ fun TweetCard(
                     }
                 }
             }
+            }
+        }
+
+        if (connectBottom) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 36.dp)
+                    .width(3.dp)
+                    .height(10.dp)
+                    .background(connectorColor, RoundedCornerShape(2.dp))
+            )
         }
     }
 }

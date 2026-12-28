@@ -69,6 +69,8 @@ data class Tweet(
     val quotedTweet: QuotedTweet? = null,
     val repostedBy: String? = null,
     val replyingTo: String? = null,
+    val inReplyToTweetId: String? = null,
+    val conversationId: String? = null,
     val permalink: String = "",
     val isDemo: Boolean = false
 ) {

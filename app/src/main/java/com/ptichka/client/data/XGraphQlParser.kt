@@ -55,6 +55,41 @@ object XGraphQlParser {
         return rawJson.contains("\"TimelineClearCache\"")
     }
 
+    fun extractBottomCursor(rawJson: String): String? {
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return null
+        return findCursorByType(root, setOf("Bottom", "ShowMoreThreads", "ShowMore"))
+    }
+
+    private fun findCursorByType(element: JsonElement, types: Set<String>): String? {
+        when (element) {
+            is JsonObject -> {
+                val cursorType = element.str("cursorType")
+                if (cursorType != null && cursorType in types) {
+                    val v = element.str("value")
+                    if (!v.isNullOrBlank()) return v
+                }
+                val entryId = element.str("entryId").orEmpty().lowercase()
+                if (entryId.startsWith("cursor-bottom-")) {
+                    val v = element.obj("content")?.str("value")
+                        ?: element.obj("content")?.obj("itemContent")?.str("value")
+                    if (!v.isNullOrBlank()) return v
+                }
+                for ((_, value) in element) {
+                    val found = findCursorByType(value, types)
+                    if (found != null) return found
+                }
+            }
+            is JsonArray -> {
+                for (child in element) {
+                    val found = findCursorByType(child, types)
+                    if (found != null) return found
+                }
+            }
+            else -> Unit
+        }
+        return null
+    }
+
     fun parseDomFallbackTweets(rawJson: String): List<Tweet> {
         val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
         val array = root as? JsonArray ?: return emptyList()
@@ -141,6 +176,9 @@ object XGraphQlParser {
                 media = mediaItems,
                 quotedTweet = domQuoted,
                 repostedBy = obj.str("repostedBy")?.takeIf { it.isNotBlank() },
+                replyingTo = obj.str("replyingTo")?.takeIf { it.isNotBlank() },
+                inReplyToTweetId = obj.str("inReplyToTweetId")?.takeIf { it.isNotBlank() },
+                conversationId = obj.str("conversationId")?.takeIf { it.isNotBlank() },
                 permalink = obj.str("permalink").orEmpty()
             )
         }
@@ -172,22 +210,45 @@ object XGraphQlParser {
                     return
                 }
 
-                // For Home timelines (For you / Following), avoid flattening every nested reply
-                // inside a TimelineTimelineModule (e.g., home-conversation-*) into standalone posts.
+                // For Home timelines (For you / Following), keep the root post AND any
+                // consecutive self-thread chain posts by the SAME author (e.g. 1/2 -> 2/2),
+                // while filtering out unrelated third-party sub-replies.
                 val entryType = element.str("entryType")
                 if (primaryEntryOnlyForModules && entryType == "TimelineTimelineModule") {
                     val items = element.arr("items") ?: return
+                    val moduleCollected = LinkedHashMap<String, Tweet>()
                     for (modItem in items) {
-                        val beforeSize = out.size
                         collectTweetResults(
                             element = modItem,
-                            out = out,
+                            out = moduleCollected,
                             hidePromoted = hidePromoted,
-                            primaryEntryOnlyForModules = true,
+                            primaryEntryOnlyForModules = false,
                             nowMs = nowMs
                         )
-                        // Stop after extracting the primary/root tweet of this conversation module
-                        if (out.size > beforeSize) return
+                    }
+                    val moduleList = moduleCollected.values.toList()
+                    if (moduleList.isEmpty()) return
+                    val rootTweet = moduleList.first()
+                    if (!out.containsKey(rootTweet.id)) {
+                        out[rootTweet.id] = rootTweet
+                    }
+                    var lastAuthorHandle = rootTweet.author.handle
+                    var lastId = rootTweet.id
+                    for (idx in 1 until moduleList.size) {
+                        val candidate = moduleList[idx]
+                        val isSameAuthor = candidate.author.handle.equals(lastAuthorHandle, ignoreCase = true)
+                        val isChainedReply = candidate.inReplyToTweetId == lastId ||
+                            (candidate.conversationId != null && candidate.conversationId == rootTweet.conversationId) ||
+                            candidate.replyingTo.equals(lastAuthorHandle, ignoreCase = true)
+                        if (isSameAuthor && isChainedReply) {
+                            if (!out.containsKey(candidate.id)) {
+                                out[candidate.id] = candidate
+                            }
+                            lastId = candidate.id
+                            lastAuthorHandle = candidate.author.handle
+                        } else if (!isSameAuthor) {
+                            break
+                        }
                     }
                     return
                 }
@@ -273,7 +334,8 @@ object XGraphQlParser {
             ?.str("text")
 
         val rawFullText = noteText ?: legacy.str("full_text").orEmpty()
-        val media = extractMedia(legacy) + extractArticleCoverMedia(tweetObj, id)
+        val nativeMedia = extractMedia(legacy) + extractArticleCoverMedia(tweetObj, id)
+        val media = nativeMedia.ifEmpty { extractCardMedia(tweetObj, id) }
         val quotedTweet = extractQuotedTweet(tweetObj, legacy, nowMs)
         val articleText = extractArticleText(tweetObj)
 
@@ -317,6 +379,8 @@ object XGraphQlParser {
             media = media,
             quotedTweet = quotedTweet,
             replyingTo = legacy.str("in_reply_to_screen_name"),
+            inReplyToTweetId = legacy.str("in_reply_to_status_id_str"),
+            conversationId = legacy.str("conversation_id_str"),
             permalink = "https://x.com/${author.handle}/status/$id"
         )
     }
@@ -380,13 +444,95 @@ object XGraphQlParser {
             MediaItem(
                 id = "${tweetId}_article_cover",
                 type = MediaType.PHOTO,
-                thumbnailUrl = url,
-                mediaUrl = url,
+                thumbnailUrl = normalizeTwitterPhotoUrl(url),
+                mediaUrl = normalizeTwitterPhotoUrl(url),
                 width = w,
                 height = h,
                 altText = articleResult.str("title")
             )
         )
+    }
+
+    private fun extractCardMedia(tweetObj: JsonObject, tweetId: String): List<MediaItem> {
+        val bindingValues = tweetObj.obj("card")
+            ?.obj("legacy")
+            ?.arr("binding_values")
+            ?: return emptyList()
+
+        // 1. Check unified_card embedded JSON media_entities
+        for (el in bindingValues) {
+            val item = el as? JsonObject ?: continue
+            if (item.str("key") == "unified_card") {
+                val rawUnified = item.obj("value")?.str("string_value") ?: continue
+                val uRoot = runCatching { json.parseToJsonElement(rawUnified) as? JsonObject }.getOrNull() ?: continue
+                val mediaEntities = uRoot.obj("media_entities") ?: continue
+                val found = mediaEntities.values.mapIndexedNotNull { idx, mEl ->
+                    val m = mEl as? JsonObject ?: return@mapIndexedNotNull null
+                    val url = m.str("media_url_https") ?: return@mapIndexedNotNull null
+                    val normalized = normalizeTwitterPhotoUrl(url)
+                    val origInfo = m.obj("original_info")
+                    MediaItem(
+                        id = "${tweetId}_ucard_$idx",
+                        type = MediaType.PHOTO,
+                        thumbnailUrl = normalized,
+                        mediaUrl = normalized,
+                        width = origInfo?.int("width") ?: 16,
+                        height = origInfo?.int("height") ?: 9
+                    )
+                }
+                if (found.isNotEmpty()) return found
+            }
+        }
+
+        // 2. Fallback to standard Twitter Card photo keys (large first)
+        val preferredKeys = listOf(
+            "photo_image_full_size_large",
+            "summary_photo_image_large",
+            "thumbnail_image_large",
+            "player_image_large",
+            "photo_image_full_size",
+            "summary_photo_image",
+            "thumbnail_image"
+        )
+        val byKey = LinkedHashMap<String, JsonObject>()
+        for (el in bindingValues) {
+            val item = el as? JsonObject ?: continue
+            val k = item.str("key") ?: continue
+            val imgVal = item.obj("value")?.obj("image_value") ?: continue
+            byKey[k] = imgVal
+        }
+        for (k in preferredKeys) {
+            val img = byKey[k] ?: continue
+            val url = img.str("url") ?: continue
+            if (!url.startsWith("http")) continue
+            val normalized = normalizeTwitterPhotoUrl(url)
+            return listOf(
+                MediaItem(
+                    id = "${tweetId}_card_0",
+                    type = MediaType.PHOTO,
+                    thumbnailUrl = normalized,
+                    mediaUrl = normalized,
+                    width = img.int("width") ?: 16,
+                    height = img.int("height") ?: 9
+                )
+            )
+        }
+        return emptyList()
+    }
+
+    fun normalizeTwitterPhotoUrl(rawUrl: String): String {
+        val url = rawUrl.trim()
+        if (url.isBlank()) return url
+        if (!url.contains("pbs.twimg.com/media/")) return url
+        if (url.contains("name=")) return url
+        return when {
+            url.contains("?") -> "$url&name=large"
+            url.endsWith(".jpg", ignoreCase = true) ||
+                url.endsWith(".jpeg", ignoreCase = true) ||
+                url.endsWith(".png", ignoreCase = true) ||
+                url.endsWith(".webp", ignoreCase = true) -> "$url?name=large"
+            else -> "$url?format=jpg&name=large"
+        }
     }
 
     private fun extractAuthor(tweetObj: JsonObject): TweetAuthor {
@@ -669,11 +815,7 @@ object XGraphQlParser {
                 }
 
                 else -> {
-                    val largePhotoUrl = if (thumbUrl.contains("pbs.twimg.com/media/") && !thumbUrl.contains("name=")) {
-                        "$thumbUrl?format=jpg&name=large"
-                    } else {
-                        thumbUrl
-                    }
+                    val largePhotoUrl = normalizeTwitterPhotoUrl(thumbUrl)
                     MediaItem(
                         id = id,
                         type = MediaType.PHOTO,

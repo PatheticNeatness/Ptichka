@@ -24,6 +24,7 @@ import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.UserProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface BackendEvent {
     data class ActionFeedback(val message: String, val isError: Boolean = false) : BackendEvent
@@ -52,7 +54,39 @@ sealed interface BackendEvent {
 class XWebBackend(private val appContext: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // CRITICAL: Single-threaded FIFO dispatcher guarantees chunked GraphQL payloads
+    // (Chunk 0 with TimelineClearCache -> Chunk 1..N) NEVER race or wipe each other out.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val sequentialDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + sequentialDispatcher)
+
+    private data class GraphQlReqMeta(
+        val opName: String,
+        val queryId: String,
+        val baseUrl: String,
+        val method: String,
+        val features: String,
+        val fieldToggles: String
+    )
+
+    private val capturedReqMeta = ConcurrentHashMap<String, GraphQlReqMeta>()
+    private val timelineCursors = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var isPaginatingHome: Boolean = false
+
+    @Volatile
+    private var hasGraphQlForYou: Boolean = false
+
+    @Volatile
+    private var hasGraphQlFollowing: Boolean = false
+
+    @Volatile
+    private var detailUrlFallbackTriggered: Boolean = false
+
+    @Volatile
+    private var activeDetailTweetUrl: String = ""
 
     private val _status = MutableStateFlow(BackendStatus())
     val status: StateFlow<BackendStatus> = _status.asStateFlow()
@@ -212,7 +246,16 @@ class XWebBackend(private val appContext: Context) {
                         scheduleDomScrapes(view)
                         view.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
                         activeDetailTweetId?.let { tid ->
-                            view.evaluateJavascript(XWebScripts.fetchTweetDetailDirectScript(tid), null)
+                            val meta = capturedReqMeta["TweetDetail"]
+                            view.evaluateJavascript(
+                                XWebScripts.fetchTweetDetailDirectScript(
+                                    tweetId = tid,
+                                    fallbackQueryId = meta?.queryId.orEmpty(),
+                                    featuresJson = meta?.features.orEmpty(),
+                                    fieldTogglesJson = meta?.fieldToggles.orEmpty()
+                                ),
+                                null
+                            )
                         }
                     } else if (url != null && activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true)) {
                         scheduleProfileScrapes(view)
@@ -320,10 +363,15 @@ class XWebBackend(private val appContext: Context) {
             if (!alreadyOnHome) {
                 wv.loadUrl("https://x.com/home")
             } else if (forceReload) {
+                isPaginatingHome = false
                 if (activeFeedTab == FeedTab.FOLLOWING) {
                     _followingTweets.value = emptyList()
+                    hasGraphQlFollowing = false
+                    timelineCursors.remove("HomeLatestTimeline")
                 } else {
                     _forYouTweets.value = emptyList()
+                    hasGraphQlForYou = false
+                    timelineCursors.remove("HomeTimeline")
                 }
                 wv.reload()
                 if (activeFeedTab == FeedTab.FOLLOWING) {
@@ -386,14 +434,44 @@ class XWebBackend(private val appContext: Context) {
     }
 
     fun loadMoreHome() {
+        isPaginatingHome = true
         mainHandler.post {
             val wv = getOrCreateWebView()
-            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading older posts…") }
-            wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
-            scheduleDomScrapes(wv)
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading more posts…") }
+            val opName = if (activeFeedTab == FeedTab.FOLLOWING) "HomeLatestTimeline" else "HomeTimeline"
+            val meta = capturedReqMeta[opName]
+            val cursor = timelineCursors[opName].orEmpty()
+
+            if (cursor.isNotBlank() && meta != null) {
+                wv.evaluateJavascript(
+                    XWebScripts.fetchTimelinePageScript(
+                        opName = opName,
+                        fallbackQueryId = meta.queryId,
+                        method = meta.method,
+                        featuresJson = meta.features,
+                        fieldTogglesJson = meta.fieldToggles,
+                        cursor = cursor,
+                        count = 25
+                    ),
+                    null
+                )
+            } else {
+                val curUrl = wv.url.orEmpty()
+                if (!curUrl.contains("x.com/home") && !curUrl.contains("twitter.com/home")) {
+                    wv.loadUrl("https://x.com/home")
+                    mainHandler.postDelayed({
+                        wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+                        scheduleDomScrapes(wv)
+                    }, 2200L)
+                } else {
+                    wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+                    scheduleDomScrapes(wv)
+                }
+            }
             mainHandler.postDelayed({
+                isPaginatingHome = false
                 _status.update { it.copy(isLoading = false) }
-            }, 2200L)
+            }, 3500L)
         }
     }
 
@@ -411,37 +489,94 @@ class XWebBackend(private val appContext: Context) {
 
     fun loadTweetDetail(tweet: Tweet) {
         activeDetailTweetId = tweet.id
+        activeDetailTweetUrl = tweet.statusUrl
+        detailUrlFallbackTriggered = false
         activeProfileHandle = null
+        timelineCursors.remove("TweetDetail")
         _detailTweets.value = listOf(tweet)
         mainHandler.post {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading thread & replies…") }
-            // 1. Try instant direct TweetDetail GraphQL call right inside current X session
-            wv.evaluateJavascript(XWebScripts.fetchTweetDetailDirectScript(tweet.id), null)
-            // 2. Also navigate to status page so X renders full replies & DOM fallback works
-            wv.loadUrl(tweet.statusUrl)
+            val meta = capturedReqMeta["TweetDetail"]
+            val curUrl = wv.url.orEmpty()
+            val onXOrigin = curUrl.startsWith("https://x.com") || curUrl.startsWith("https://twitter.com")
+
+            if (onXOrigin) {
+                // 1. Run direct TweetDetail GraphQL WITHOUT immediately aborting it via loadUrl!
+                wv.evaluateJavascript(
+                    XWebScripts.fetchTweetDetailDirectScript(
+                        tweetId = tweet.id,
+                        fallbackQueryId = meta?.queryId.orEmpty(),
+                        featuresJson = meta?.features.orEmpty(),
+                        fieldTogglesJson = meta?.fieldToggles.orEmpty()
+                    ),
+                    null
+                )
+                // 2. Only fall back to full WebView navigation if direct fetch fails or yields nothing in 1.7s
+                mainHandler.postDelayed({
+                    if (activeDetailTweetId == tweet.id &&
+                        _detailTweets.value.size <= 1 &&
+                        !detailUrlFallbackTriggered
+                    ) {
+                        triggerDetailUrlFallback(tweet.id, tweet.statusUrl)
+                    }
+                }, 1700L)
+            } else {
+                triggerDetailUrlFallback(tweet.id, tweet.statusUrl)
+            }
+        }
+    }
+
+    private fun triggerDetailUrlFallback(tweetId: String, statusUrl: String) {
+        if (detailUrlFallbackTriggered || activeDetailTweetId != tweetId) return
+        detailUrlFallbackTriggered = true
+        mainHandler.post {
+            if (activeDetailTweetId != tweetId) return@post
+            val wv = getOrCreateWebView()
+            wv.loadUrl(statusUrl)
             mainHandler.postDelayed({
-                if (activeDetailTweetId == tweet.id) {
+                if (activeDetailTweetId == tweetId) {
                     wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
                 }
-            }, 1400L)
+            }, 1500L)
         }
     }
 
     fun clearTweetDetail() {
         activeDetailTweetId = null
+        activeDetailTweetUrl = ""
+        detailUrlFallbackTriggered = false
+        timelineCursors.remove("TweetDetail")
         _detailTweets.value = emptyList()
     }
 
     fun loadMoreReplies() {
+        val tid = activeDetailTweetId
         mainHandler.post {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading more replies…") }
-            wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
-            scheduleDomScrapes(wv)
+            val meta = capturedReqMeta["TweetDetail"]
+            val cursor = timelineCursors["TweetDetail"].orEmpty()
+            if (tid != null && cursor.isNotBlank()) {
+                wv.evaluateJavascript(
+                    XWebScripts.fetchTweetDetailDirectScript(
+                        tweetId = tid,
+                        fallbackQueryId = meta?.queryId.orEmpty(),
+                        featuresJson = meta?.features.orEmpty(),
+                        fieldTogglesJson = meta?.fieldToggles.orEmpty(),
+                        cursor = cursor
+                    ),
+                    null
+                )
+            } else if (tid != null && !detailUrlFallbackTriggered && activeDetailTweetUrl.isNotBlank()) {
+                triggerDetailUrlFallback(tid, activeDetailTweetUrl)
+            } else {
+                wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+                scheduleDomScrapes(wv)
+            }
             mainHandler.postDelayed({
                 _status.update { it.copy(isLoading = false) }
-            }, 2200L)
+            }, 2600L)
         }
     }
 
@@ -593,6 +728,11 @@ class XWebBackend(private val appContext: Context) {
             _currentUserProfile.value = null
             activeDetailTweetId = null
             activeProfileHandle = null
+            hasGraphQlForYou = false
+            hasGraphQlFollowing = false
+            isPaginatingHome = false
+            timelineCursors.clear()
+            capturedReqMeta.clear()
             webView?.clearCache(true)
             loadHome(forceReload = true)
         }
@@ -613,6 +753,11 @@ class XWebBackend(private val appContext: Context) {
             _currentUserProfile.value = null
             activeDetailTweetId = null
             activeProfileHandle = null
+            hasGraphQlForYou = false
+            hasGraphQlFollowing = false
+            isPaginatingHome = false
+            timelineCursors.clear()
+            capturedReqMeta.clear()
             _status.value = BackendStatus(
                 isSignedIn = false,
                 isDemoMode = false,
@@ -751,6 +896,57 @@ class XWebBackend(private val appContext: Context) {
         }
 
         @JavascriptInterface
+        fun onGraphQlRequestMeta(opName: String, metaJson: String) {
+            val obj = runCatching { JSONObject(metaJson) }.getOrNull() ?: return
+            val queryId = obj.optString("queryId")
+            if (opName.isBlank() || queryId.isBlank()) return
+            val existing = capturedReqMeta[opName]
+            val incomingFeatures = obj.optString("features")
+            val incomingFieldToggles = obj.optString("fieldToggles")
+            capturedReqMeta[opName] = GraphQlReqMeta(
+                opName = opName,
+                queryId = queryId,
+                baseUrl = obj.optString("baseUrl").ifBlank { existing?.baseUrl ?: "https://x.com/i/api/graphql" },
+                method = obj.optString("method").ifBlank { existing?.method ?: "GET" },
+                features = incomingFeatures.ifBlank { existing?.features.orEmpty() },
+                fieldToggles = incomingFieldToggles.ifBlank { existing?.fieldToggles.orEmpty() }
+            )
+        }
+
+        @JavascriptInterface
+        fun onTimelineCursor(opName: String, cursor: String) {
+            if (opName.isBlank() || cursor.isBlank()) return
+            val key = when {
+                opName.contains("HomeLatest", ignoreCase = true) -> "HomeLatestTimeline"
+                opName.contains("HomeTimeline", ignoreCase = true) -> "HomeTimeline"
+                opName.contains("TweetDetail", ignoreCase = true) -> "TweetDetail"
+                else -> opName
+            }
+            timelineCursors[key] = cursor
+        }
+
+        @JavascriptInterface
+        fun onDetailFetchResult(tweetId: String, ok: Boolean, status: Int) {
+            if (!ok && activeDetailTweetId == tweetId && !detailUrlFallbackTriggered) {
+                val url = activeDetailTweetUrl
+                if (url.isNotBlank()) {
+                    triggerDetailUrlFallback(tweetId, url)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onPaginationResult(opName: String, ok: Boolean, status: Int) {
+            if (!ok) {
+                mainHandler.post {
+                    val wv = getOrCreateWebView()
+                    wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+                    scheduleDomScrapes(wv)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onGraphQlPayload(opName: String, body: String) {
             scope.launch {
                 val lower = opName.lowercase()
@@ -774,7 +970,16 @@ class XWebBackend(private val appContext: Context) {
                     primaryEntryOnlyForModules = isHomeTimeline && hideInlineRepliesInFeed
                 )
                 if (parsed.isEmpty()) return@launch
-                val shouldReset = XGraphQlParser.hasClearCacheInstruction(body)
+                val shouldReset = XGraphQlParser.hasClearCacheInstruction(body) && !isPaginatingHome
+                XGraphQlParser.extractBottomCursor(body)?.let { c ->
+                    val cursorKey = when {
+                        lower.contains("homelatest") -> "HomeLatestTimeline"
+                        lower.contains("hometimeline") -> "HomeTimeline"
+                        isDetail -> "TweetDetail"
+                        else -> opName
+                    }
+                    timelineCursors[cursorKey] = c
+                }
 
                 when {
                     isSearch -> {
@@ -817,25 +1022,27 @@ class XWebBackend(private val appContext: Context) {
                     }
 
                     lower.contains("homelatest") || lower.contains("following") -> {
+                        hasGraphQlFollowing = true
                         _followingTweets.update { existing ->
                             if (shouldReset) parsed else mergeTweets(existing, parsed)
                         }
                         _status.update {
                             it.copy(
                                 isLoading = false,
-                                lastSyncMessage = "Synced ${parsed.size} Following posts"
+                                lastSyncMessage = "Synced ${_followingTweets.value.size} Following posts"
                             )
                         }
                     }
 
                     lower.contains("hometimeline") || lower == "resttimeline" -> {
+                        hasGraphQlForYou = true
                         _forYouTweets.update { existing ->
                             if (shouldReset) parsed else mergeTweets(existing, parsed)
                         }
                         _status.update {
                             it.copy(
                                 isLoading = false,
-                                lastSyncMessage = "Synced ${parsed.size} For you posts"
+                                lastSyncMessage = "Synced ${_forYouTweets.value.size} For you posts"
                             )
                         }
                     }
@@ -884,14 +1091,18 @@ class XWebBackend(private val appContext: Context) {
                         } else {
                             _forYouTweets
                         }
-                        if (targetFlow.value.isEmpty()) {
+                        val graphQlLoaded = if (targetTab == FeedTab.FOLLOWING) hasGraphQlFollowing else hasGraphQlForYou
+                        if (!graphQlLoaded || isPaginatingHome) {
                             targetFlow.update { existing -> mergeDomFallback(existing, parsed) }
                             _status.update {
                                 it.copy(
                                     isLoading = false,
-                                    lastSyncMessage = "Synced ${parsed.size} ${targetTab.label} posts"
+                                    lastSyncMessage = "Synced ${targetFlow.value.size} ${targetTab.label} posts"
                                 )
                             }
+                        } else {
+                            // Even when GraphQL populated the feed, backfill any missing media/quotes from DOM
+                            targetFlow.update { existing -> enrichExistingFromDom(existing, parsed) }
                         }
                     }
                 }
@@ -1098,10 +1309,39 @@ class XWebBackend(private val appContext: Context) {
             map[t.id] = t
         }
         for (t in domTweets) {
-            if (!map.containsKey(t.id)) {
+            val prev = map[t.id]
+            if (prev == null) {
                 map[t.id] = t
+            } else {
+                map[t.id] = prev.copy(
+                    media = if (prev.media.isEmpty() && t.media.isNotEmpty()) t.media else prev.media,
+                    quotedTweet = prev.quotedTweet ?: t.quotedTweet,
+                    inReplyToTweetId = prev.inReplyToTweetId ?: t.inReplyToTweetId,
+                    conversationId = prev.conversationId ?: t.conversationId,
+                    likeCount = if (prev.likeCount == 0 && t.likeCount > 0) t.likeCount else prev.likeCount,
+                    retweetCount = if (prev.retweetCount == 0 && t.retweetCount > 0) t.retweetCount else prev.retweetCount,
+                    replyCount = if (prev.replyCount == 0 && t.replyCount > 0) t.replyCount else prev.replyCount
+                )
             }
         }
         return map.values.toList()
+    }
+
+    private fun enrichExistingFromDom(existing: List<Tweet>, domTweets: List<Tweet>): List<Tweet> {
+        if (existing.isEmpty()) return existing
+        val domById = domTweets.associateBy { it.id }
+        var changed = false
+        val updated = existing.map { t ->
+            val d = domById[t.id] ?: return@map t
+            val nextMedia = if (t.media.isEmpty() && d.media.isNotEmpty()) d.media else t.media
+            val nextQuote = t.quotedTweet ?: d.quotedTweet
+            if (nextMedia !== t.media || nextQuote !== t.quotedTweet) {
+                changed = true
+                t.copy(media = nextMedia, quotedTweet = nextQuote)
+            } else {
+                t
+            }
+        }
+        return if (changed) updated else existing
     }
 }
