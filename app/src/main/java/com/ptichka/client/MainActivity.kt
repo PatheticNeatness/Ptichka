@@ -1,0 +1,287 @@
+package com.ptichka.client
+
+import android.os.Bundle
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ptichka.client.model.AppTab
+import com.ptichka.client.model.ComposerRequest
+import com.ptichka.client.ui.components.ExpressiveFloatingNavBar
+import com.ptichka.client.ui.components.QuoteComposeSheet
+import com.ptichka.client.ui.screens.FeedScreen
+import com.ptichka.client.ui.screens.MediaViewerScreen
+import com.ptichka.client.ui.screens.SearchScreen
+import com.ptichka.client.ui.screens.SettingsSheet
+import com.ptichka.client.ui.screens.SignInScreen
+import com.ptichka.client.ui.screens.TweetDetailScreen
+import com.ptichka.client.ui.screens.WebBackendHeader
+import com.ptichka.client.ui.state.PtichkaViewModel
+import com.ptichka.client.ui.theme.PtichkaTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            PtichkaRoot()
+        }
+    }
+}
+
+@Composable
+private fun PtichkaRoot(
+    viewModel: PtichkaViewModel = viewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.snackbarMessages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val isAuthenticatedOrDemo = state.backendStatus.isSignedIn || state.backendStatus.isDemoMode
+    val showWebViewFullScreen = state.isInSignInWebView ||
+        (isAuthenticatedOrDemo && state.selectedAppTab == AppTab.WEB_BACKEND && state.selectedDetailTweet == null)
+
+    BackHandler(
+        enabled = state.mediaViewer != null ||
+            state.composerRequest != null ||
+            state.selectedDetailTweet != null ||
+            state.isInSignInWebView ||
+            state.selectedAppTab != AppTab.HOME
+    ) {
+        when {
+            state.mediaViewer != null -> viewModel.closeMediaViewer()
+            state.composerRequest != null -> viewModel.closeComposer()
+            state.selectedDetailTweet != null -> viewModel.closeTweetDetail()
+            state.isInSignInWebView -> {
+                if (!viewModel.backend.goBackInWebView()) {
+                    viewModel.cancelSignIn()
+                }
+            }
+            state.selectedAppTab == AppTab.WEB_BACKEND -> {
+                if (!viewModel.backend.goBackInWebView()) {
+                    viewModel.selectAppTab(AppTab.HOME)
+                }
+            }
+            state.selectedAppTab != AppTab.HOME -> viewModel.selectAppTab(AppTab.HOME)
+        }
+    }
+
+    PtichkaTheme(settings = state.themeSettings) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            // 1. Native Material 3 Expressive Screens
+            if (!isAuthenticatedOrDemo && !state.isInSignInWebView) {
+                SignInScreen(
+                    onSignInClick = viewModel::startSignIn,
+                    onDemoClick = viewModel::enterDemoMode,
+                    onSettingsClick = { viewModel.setShowSettingsSheet(true) }
+                )
+            } else if (isAuthenticatedOrDemo && !state.isInSignInWebView) {
+                val detailTweet = state.selectedDetailTweet
+                if (detailTweet != null) {
+                    TweetDetailScreen(
+                        focalTweet = detailTweet,
+                        replies = state.detailReplies,
+                        isLoading = state.backendStatus.isLoading,
+                        onBack = viewModel::closeTweetDetail,
+                        onLikeClick = viewModel::toggleLike,
+                        onRepostClick = viewModel::toggleRetweet,
+                        onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
+                        onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                        onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
+                        onOpenReplyDetail = viewModel::openTweetDetail
+                    )
+                } else {
+                    when (state.selectedAppTab) {
+                        AppTab.HOME -> FeedScreen(
+                            tweets = state.homeTweets,
+                            selectedFeedTab = state.selectedFeedTab,
+                            backendStatus = state.backendStatus,
+                            isRefreshing = state.isRefreshing,
+                            onSelectFeedTab = viewModel::selectFeedTab,
+                            onRefresh = viewModel::refreshFeed,
+                            onLoadMore = viewModel::loadMoreHome,
+                            onTweetClick = viewModel::openTweetDetail,
+                            onLikeClick = viewModel::toggleLike,
+                            onRepostClick = viewModel::toggleRetweet,
+                            onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
+                            onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                            onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
+                            onOpenSettingsSheet = { viewModel.setShowSettingsSheet(true) },
+                            onSignInClick = viewModel::startSignIn,
+                            onSignOutClick = viewModel::signOut,
+                            onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) }
+                        )
+
+                        AppTab.SEARCH -> SearchScreen(
+                            query = state.searchQuery,
+                            results = state.searchTweets,
+                            isLoading = state.backendStatus.isLoading,
+                            onQueryChange = viewModel::updateSearchQuery,
+                            onSubmitSearch = viewModel::submitSearch,
+                            onTweetClick = viewModel::openTweetDetail,
+                            onLikeClick = viewModel::toggleLike,
+                            onRepostClick = viewModel::toggleRetweet,
+                            onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
+                            onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                            onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) }
+                        )
+
+                        AppTab.WEB_BACKEND -> {
+                            // Rendered by the persistent WebView layer below
+                        }
+                    }
+                }
+            }
+
+            // 2. Single Persistent X.com WebView Host
+            // Stays mounted at 1.dp offscreen during native feed usage so X's JS/GraphQL/React
+            // session stays live; expands to full viewport during Sign-In or Web Backend view.
+            Column(
+                modifier = if (showWebViewFullScreen) {
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .zIndex(5f)
+                } else {
+                    Modifier
+                        .size(1.dp)
+                        .alpha(0.01f)
+                        .zIndex(-1f)
+                }
+            ) {
+                if (showWebViewFullScreen) {
+                    WebBackendHeader(
+                        isSignInMode = state.isInSignInWebView,
+                        status = state.backendStatus,
+                        onBackClick = {
+                            if (!viewModel.backend.goBackInWebView()) {
+                                if (state.isInSignInWebView) viewModel.cancelSignIn()
+                                else viewModel.selectAppTab(AppTab.HOME)
+                            }
+                        },
+                        onReloadClick = { viewModel.backend.reloadWebView() },
+                        onDoneClick = {
+                            if (viewModel.backend.checkAuthCookies()) {
+                                viewModel.cancelSignIn()
+                                viewModel.backend.loadHome(forceReload = true)
+                            } else {
+                                viewModel.cancelSignIn()
+                            }
+                        }
+                    )
+                }
+
+                AndroidView(
+                    factory = {
+                        val wv = viewModel.getWebView()
+                        (wv.parent as? ViewGroup)?.removeView(wv)
+                        wv.layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        wv
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(bottom = if (!state.isInSignInWebView && showWebViewFullScreen) 84.dp else 0.dp)
+                )
+            }
+
+            // 3. Expressive Floating Navigation Toolbar (visible on top-level tabs)
+            if (isAuthenticatedOrDemo && !state.isInSignInWebView && state.selectedDetailTweet == null && state.mediaViewer == null) {
+                ExpressiveFloatingNavBar(
+                    selectedTab = state.selectedAppTab,
+                    onSelectTab = viewModel::selectAppTab,
+                    onComposeClick = { viewModel.openComposer(ComposerRequest.NewPost) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .zIndex(10f)
+                )
+            }
+
+            // 4. Fullscreen Media Viewer overlay (Photos + ExoPlayer Video/GIF)
+            AnimatedVisibility(
+                visible = state.mediaViewer != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.zIndex(20f)
+            ) {
+                state.mediaViewer?.let { payload ->
+                    MediaViewerScreen(
+                        payload = payload,
+                        cookieProvider = viewModel.backend::getCookieHeaderForUrl,
+                        onDismiss = viewModel::closeMediaViewer
+                    )
+                }
+            }
+
+            // 5. Snackbar feedback
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 92.dp, start = 16.dp, end = 16.dp)
+                    .zIndex(25f)
+            )
+
+            // 6. Quote / Reply / Compose ModalBottomSheet
+            state.composerRequest?.let { req ->
+                QuoteComposeSheet(
+                    request = req,
+                    onDismiss = viewModel::closeComposer,
+                    onSubmit = viewModel::submitComposer
+                )
+            }
+
+            // 7. Expressive Settings & Update Checker ModalBottomSheet
+            if (state.showSettingsSheet) {
+                SettingsSheet(
+                    settings = state.themeSettings,
+                    updateState = state.updateCheckState,
+                    onSelectMode = viewModel::updateThemeMode,
+                    onSelectSeed = viewModel::updateColorSeed,
+                    onToggleDynamicColor = viewModel::updateDynamicColor,
+                    onCheckForUpdates = viewModel::checkForUpdates,
+                    onDismiss = { viewModel.setShowSettingsSheet(false) }
+                )
+            }
+        }
+    }
+}

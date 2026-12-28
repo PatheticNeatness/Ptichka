@@ -1,0 +1,395 @@
+package com.ptichka.client.data
+
+import com.ptichka.client.model.MediaItem
+import com.ptichka.client.model.MediaType
+import com.ptichka.client.model.QuotedTweet
+import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+object XGraphQlParser {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private val twitterDateFormat = SimpleDateFormat("EEE MMM dd HH:mm:ss Z yyyy", Locale.ENGLISH)
+    private val shortDateFormat = SimpleDateFormat("MMM d", Locale.ENGLISH)
+
+    fun parseTweetsFromGraphQl(rawJson: String, nowMs: Long = System.currentTimeMillis()): List<Tweet> {
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        val collected = LinkedHashMap<String, Tweet>()
+        collectTweetResults(root, collected, nowMs)
+        return collected.values.toList()
+    }
+
+    fun parseDomFallbackTweets(rawJson: String): List<Tweet> {
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        val array = root as? JsonArray ?: return emptyList()
+        return array.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id") ?: return@mapNotNull null
+            val text = obj.str("text").orEmpty()
+            val handle = obj.str("handle").orEmpty().removePrefix("@")
+            val name = obj.str("name").orEmpty().ifBlank { handle.ifBlank { "X User" } }
+            val avatar = obj.str("avatarUrl").orEmpty()
+            val mediaArr = obj["media"] as? JsonArray ?: JsonArray(emptyList())
+            val mediaItems = mediaArr.mapIndexedNotNull { idx, mEl ->
+                val mObj = mEl as? JsonObject ?: return@mapIndexedNotNull null
+                val url = mObj.str("url") ?: return@mapIndexedNotNull null
+                val typeStr = mObj.str("type") ?: "photo"
+                val type = when (typeStr.lowercase()) {
+                    "video" -> MediaType.VIDEO
+                    "gif", "animated_gif" -> MediaType.GIF
+                    else -> MediaType.PHOTO
+                }
+                MediaItem(
+                    id = "${id}_dom_$idx",
+                    type = type,
+                    thumbnailUrl = mObj.str("thumbnailUrl") ?: url,
+                    mediaUrl = url,
+                    altText = mObj.str("alt")
+                )
+            }
+
+            Tweet(
+                id = id,
+                author = TweetAuthor(
+                    name = name,
+                    handle = handle.ifBlank { "unknown" },
+                    avatarUrl = avatar,
+                    isVerified = obj.bool("isVerified") == true
+                ),
+                text = text,
+                createdAt = obj.str("createdAt").orEmpty(),
+                relativeTime = obj.str("relativeTime").orEmpty().ifBlank { "now" },
+                likeCount = obj.int("likeCount") ?: 0,
+                retweetCount = obj.int("retweetCount") ?: 0,
+                replyCount = obj.int("replyCount") ?: 0,
+                quoteCount = obj.int("quoteCount") ?: 0,
+                isLiked = obj.bool("isLiked") == true,
+                isRetweeted = obj.bool("isRetweeted") == true,
+                media = mediaItems,
+                repostedBy = obj.str("repostedBy")?.takeIf { it.isNotBlank() },
+                permalink = obj.str("permalink").orEmpty()
+            )
+        }
+    }
+
+    private fun collectTweetResults(
+        element: JsonElement,
+        out: LinkedHashMap<String, Tweet>,
+        nowMs: Long
+    ) {
+        when (element) {
+            is JsonObject -> {
+                val tweetResults = element["tweet_results"] as? JsonObject
+                if (tweetResults != null) {
+                    val result = tweetResults["result"] as? JsonObject
+                    if (result != null) {
+                        parseTweetResult(result, nowMs)?.let { tweet ->
+                            if (!out.containsKey(tweet.id)) {
+                                out[tweet.id] = tweet
+                            }
+                        }
+                    }
+                    // Do not recurse into quoted/retweeted child tweet_results as top-level feed items
+                    return
+                }
+                for ((key, value) in element) {
+                    if (key == "quoted_status_result" || key == "retweeted_status_result") continue
+                    collectTweetResults(value, out, nowMs)
+                }
+            }
+
+            is JsonArray -> {
+                for (child in element) {
+                    collectTweetResults(child, out, nowMs)
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun unwrapTweetObject(result: JsonObject): JsonObject? {
+        val typeName = result.str("__typename")
+        if (typeName == "TweetTombstone" || typeName == "TweetUnavailable") return null
+        if (typeName == "TweetWithVisibilityResults") {
+            return result["tweet"] as? JsonObject
+        }
+        return if (result.containsKey("legacy") || result.containsKey("rest_id")) {
+            result
+        } else {
+            result["tweet"] as? JsonObject
+        }
+    }
+
+    private fun parseTweetResult(rawResult: JsonObject, nowMs: Long): Tweet? {
+        val tweetObj = unwrapTweetObject(rawResult) ?: return null
+        val legacy = tweetObj["legacy"] as? JsonObject ?: return null
+
+        // Handle Retweet wrapper: show original tweet with repostedBy banner
+        val retweetedResult = (legacy["retweeted_status_result"] as? JsonObject)
+            ?.get("result") as? JsonObject
+        if (retweetedResult != null) {
+            val reposter = extractAuthor(tweetObj)
+            val inner = parseTweetResult(retweetedResult, nowMs)
+            if (inner != null) {
+                return inner.copy(
+                    repostedBy = reposter.name.ifBlank { "@${reposter.handle}" },
+                    isRetweeted = legacy.bool("retweeted") ?: inner.isRetweeted
+                )
+            }
+        }
+
+        val id = tweetObj.str("rest_id") ?: legacy.str("id_str") ?: return null
+        val author = extractAuthor(tweetObj)
+
+        val noteText = tweetObj.obj("note_tweet")
+            ?.obj("note_tweet_results")
+            ?.obj("result")
+            ?.str("text")
+
+        val rawFullText = noteText ?: legacy.str("full_text").orEmpty()
+        val media = extractMedia(legacy)
+        val quotedTweet = extractQuotedTweet(tweetObj, nowMs)
+
+        val cleanedText = cleanTweetText(
+            rawText = rawFullText,
+            legacy = legacy,
+            hasMedia = media.isNotEmpty(),
+            hasQuote = quotedTweet != null
+        )
+
+        val createdAt = legacy.str("created_at").orEmpty()
+        val viewsCount = tweetObj.obj("views")?.str("count")?.toLongOrNull()
+
+        return Tweet(
+            id = id,
+            author = author,
+            text = cleanedText,
+            createdAt = createdAt,
+            relativeTime = formatRelativeTime(createdAt, nowMs),
+            likeCount = legacy.int("favorite_count") ?: 0,
+            retweetCount = legacy.int("retweet_count") ?: 0,
+            replyCount = legacy.int("reply_count") ?: 0,
+            quoteCount = legacy.int("quote_count") ?: 0,
+            viewCount = viewsCount,
+            isLiked = legacy.bool("favorited") == true,
+            isRetweeted = legacy.bool("retweeted") == true,
+            isBookmarked = legacy.bool("bookmarked") == true,
+            media = media,
+            quotedTweet = quotedTweet,
+            replyingTo = legacy.str("in_reply_to_screen_name"),
+            permalink = "https://x.com/${author.handle}/status/$id"
+        )
+    }
+
+    private fun extractAuthor(tweetObj: JsonObject): TweetAuthor {
+        val userResult = tweetObj.obj("core")
+            ?.obj("user_results")
+            ?.obj("result")
+        val userLegacy = userResult?.obj("legacy")
+        val userCore = userResult?.obj("core")
+
+        val name = userCore?.str("name")
+            ?: userLegacy?.str("name")
+            ?: "X User"
+        val handle = userCore?.str("screen_name")
+            ?: userLegacy?.str("screen_name")
+            ?: "unknown"
+        val rawAvatar = userResult?.obj("avatar")?.str("image_url")
+            ?: userLegacy?.str("profile_image_url_https")
+            ?: ""
+        val highResAvatar = rawAvatar.replace("_normal.", "_400x400.")
+        val isBlueVerified = userResult?.bool("is_blue_verified") == true ||
+            userLegacy?.bool("verified") == true
+        val verifiedType = userLegacy?.str("verified_type")
+
+        return TweetAuthor(
+            id = userResult?.str("rest_id").orEmpty(),
+            name = name,
+            handle = handle,
+            avatarUrl = highResAvatar,
+            isVerified = isBlueVerified,
+            verifiedType = verifiedType
+        )
+    }
+
+    private fun extractQuotedTweet(tweetObj: JsonObject, nowMs: Long): QuotedTweet? {
+        val quotedRaw = tweetObj.obj("quoted_status_result")?.obj("result") ?: return null
+        val qObj = unwrapTweetObject(quotedRaw) ?: return null
+        val qLegacy = qObj["legacy"] as? JsonObject ?: return null
+        val qId = qObj.str("rest_id") ?: qLegacy.str("id_str") ?: return null
+        val qAuthor = extractAuthor(qObj)
+        val qMedia = extractMedia(qLegacy)
+        val rawText = qObj.obj("note_tweet")
+            ?.obj("note_tweet_results")
+            ?.obj("result")
+            ?.str("text")
+            ?: qLegacy.str("full_text").orEmpty()
+        val cleanText = cleanTweetText(rawText, qLegacy, qMedia.isNotEmpty(), hasQuote = false)
+        val createdAt = qLegacy.str("created_at").orEmpty()
+
+        return QuotedTweet(
+            id = qId,
+            author = qAuthor,
+            text = cleanText,
+            createdAt = formatRelativeTime(createdAt, nowMs),
+            media = qMedia,
+            url = "https://x.com/${qAuthor.handle}/status/$qId"
+        )
+    }
+
+    private fun extractMedia(legacy: JsonObject): List<MediaItem> {
+        val mediaArr = legacy.obj("extended_entities")?.arr("media")
+            ?: legacy.obj("entities")?.arr("media")
+            ?: return emptyList()
+
+        return mediaArr.mapIndexedNotNull { index, el ->
+            val m = el as? JsonObject ?: return@mapIndexedNotNull null
+            val id = m.str("id_str") ?: "media_$index"
+            val typeStr = m.str("type") ?: "photo"
+            val thumbUrl = m.str("media_url_https") ?: return@mapIndexedNotNull null
+            val origInfo = m.obj("original_info")
+            val width = origInfo?.int("width") ?: 16
+            val height = origInfo?.int("height") ?: 9
+            val altText = m.str("ext_alt_text")
+
+            when (typeStr) {
+                "video", "animated_gif" -> {
+                    val videoInfo = m.obj("video_info")
+                    val durationMs = videoInfo?.long("duration_millis")
+                    val variants = videoInfo?.arr("variants") ?: JsonArray(emptyList())
+
+                    var bestMp4Url: String? = null
+                    var bestBitrate = -1L
+                    var hlsUrl: String? = null
+
+                    for (vEl in variants) {
+                        val v = vEl as? JsonObject ?: continue
+                        val contentType = v.str("content_type").orEmpty()
+                        val url = v.str("url") ?: continue
+                        if (contentType == "application/x-mpegURL") {
+                            hlsUrl = url
+                        } else if (contentType == "video/mp4") {
+                            val bitrate = v.long("bitrate") ?: 0L
+                            if (bitrate >= bestBitrate) {
+                                bestBitrate = bitrate
+                                bestMp4Url = url
+                            }
+                        }
+                    }
+
+                    val playableUrl = bestMp4Url ?: hlsUrl ?: thumbUrl
+                    MediaItem(
+                        id = id,
+                        type = if (typeStr == "animated_gif") MediaType.GIF else MediaType.VIDEO,
+                        thumbnailUrl = thumbUrl,
+                        mediaUrl = playableUrl,
+                        hlsUrl = hlsUrl,
+                        width = width,
+                        height = height,
+                        durationMs = durationMs,
+                        altText = altText
+                    )
+                }
+
+                else -> {
+                    val largePhotoUrl = if (thumbUrl.contains("pbs.twimg.com/media/") && !thumbUrl.contains("name=")) {
+                        "$thumbUrl?format=jpg&name=large"
+                    } else {
+                        thumbUrl
+                    }
+                    MediaItem(
+                        id = id,
+                        type = MediaType.PHOTO,
+                        thumbnailUrl = largePhotoUrl,
+                        mediaUrl = largePhotoUrl,
+                        width = width,
+                        height = height,
+                        altText = altText
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cleanTweetText(
+        rawText: String,
+        legacy: JsonObject,
+        hasMedia: Boolean,
+        hasQuote: Boolean
+    ): String {
+        var text = rawText
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+
+        val entities = legacy.obj("entities")
+        val urls = entities?.arr("urls").orEmpty()
+        for (uEl in urls) {
+            val u = uEl as? JsonObject ?: continue
+            val shortUrl = u.str("url") ?: continue
+            val expanded = u.str("expanded_url").orEmpty()
+            val display = u.str("display_url").orEmpty()
+            if (hasQuote && (expanded.contains("/status/") && (expanded.contains("x.com") || expanded.contains("twitter.com")))) {
+                text = text.replace(shortUrl, "")
+            } else if (display.isNotBlank()) {
+                text = text.replace(shortUrl, display)
+            }
+        }
+
+        if (hasMedia) {
+            val mediaUrls = (legacy.obj("extended_entities")?.arr("media")
+                ?: entities?.arr("media")).orEmpty()
+            for (mEl in mediaUrls) {
+                val shortUrl = (mEl as? JsonObject)?.str("url") ?: continue
+                text = text.replace(shortUrl, "")
+            }
+        }
+
+        return text.trim()
+    }
+
+    fun formatRelativeTime(createdAt: String, nowMs: Long = System.currentTimeMillis()): String {
+        if (createdAt.isBlank()) return ""
+        val parsed = runCatching { synchronized(twitterDateFormat) { twitterDateFormat.parse(createdAt) } }.getOrNull()
+            ?: return createdAt
+        val diffMs = (nowMs - parsed.time).coerceAtLeast(0L)
+        val minutes = TimeUnit.MILLISECONDS.toMinutes(diffMs)
+        val hours = TimeUnit.MILLISECONDS.toHours(diffMs)
+        val days = TimeUnit.MILLISECONDS.toDays(diffMs)
+        return when {
+            minutes < 1 -> "now"
+            minutes < 60 -> "${minutes}m"
+            hours < 24 -> "${hours}h"
+            days < 7 -> "${days}d"
+            else -> synchronized(shortDateFormat) { shortDateFormat.format(Date(parsed.time)) }
+        }
+    }
+
+    private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+    private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
+    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+    private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+}

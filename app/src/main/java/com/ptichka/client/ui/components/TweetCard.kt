@@ -1,0 +1,474 @@
+package com.ptichka.client.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.ptichka.client.model.MediaItem
+import com.ptichka.client.model.QuotedTweet
+import com.ptichka.client.model.Tweet
+
+@Composable
+fun TweetCard(
+    tweet: Tweet,
+    onCardClick: () -> Unit,
+    onLikeClick: () -> Unit,
+    onRepostClick: () -> Unit,
+    onQuoteClick: () -> Unit,
+    onReplyClick: () -> Unit,
+    onMediaClick: (List<MediaItem>, Int) -> Unit,
+    modifier: Modifier = Modifier,
+    isFocal: Boolean = false
+) {
+    val cardColor = if (isFocal) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    Surface(
+        onClick = onCardClick,
+        shape = RoundedCornerShape(26.dp),
+        color = cardColor,
+        tonalElevation = if (isFocal) 2.dp else 0.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            if (!tweet.repostedBy.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${tweet.repostedBy} reposted",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Author row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AvatarBadge(
+                    url = tweet.author.avatarUrl,
+                    name = tweet.author.name,
+                    sizeDp = if (isFocal) 48 else 42
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = tweet.author.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (tweet.author.isVerified) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Verified,
+                                contentDescription = "Verified",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "@${tweet.author.handle}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (tweet.relativeTime.isNotBlank()) {
+                            Text(
+                                text = " · ${tweet.relativeTime}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!tweet.replyingTo.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Replying to @${tweet.replyingTo}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            if (tweet.text.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = formatTweetText(
+                        text = tweet.text,
+                        highlightColor = MaterialTheme.colorScheme.primary
+                    ),
+                    style = if (isFocal) {
+                        MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = MaterialTheme.typography.bodyLarge.fontSize * 1.06f
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            if (tweet.media.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                MediaGrid(
+                    media = tweet.media,
+                    onMediaClick = { index -> onMediaClick(tweet.media, index) }
+                )
+            }
+
+            tweet.quotedTweet?.let { quoted ->
+                Spacer(Modifier.height(12.dp))
+                QuotedTweetCard(
+                    quoted = quoted,
+                    onMediaClick = { index -> onMediaClick(quoted.media, index) }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Expressive Pill Action Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ExpressiveActionPill(
+                    icon = if (tweet.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    label = formatCompactCount(tweet.likeCount),
+                    contentDescription = if (tweet.isLiked) "Unlike" else "Like",
+                    active = tweet.isLiked,
+                    activeContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                    activeContent = MaterialTheme.colorScheme.onTertiaryContainer,
+                    onClick = onLikeClick
+                )
+
+                ExpressiveActionPill(
+                    icon = Icons.Rounded.FormatQuote,
+                    label = if (tweet.quoteCount > 0) formatCompactCount(tweet.quoteCount) else "Quote",
+                    contentDescription = "Quote post",
+                    active = false,
+                    activeContainer = MaterialTheme.colorScheme.primaryContainer,
+                    activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onQuoteClick
+                )
+
+                ExpressiveActionPill(
+                    icon = Icons.Rounded.Repeat,
+                    label = formatCompactCount(tweet.retweetCount),
+                    contentDescription = "Repost",
+                    active = tweet.isRetweeted,
+                    activeContainer = MaterialTheme.colorScheme.secondaryContainer,
+                    activeContent = MaterialTheme.colorScheme.onSecondaryContainer,
+                    onClick = onRepostClick
+                )
+
+                ExpressiveActionPill(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    label = formatCompactCount(tweet.replyCount),
+                    contentDescription = "Reply",
+                    active = false,
+                    activeContainer = MaterialTheme.colorScheme.primaryContainer,
+                    activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onReplyClick
+                )
+
+                Spacer(Modifier.weight(1f))
+
+                tweet.viewCount?.let { views ->
+                    if (views > 0) {
+                        Text(
+                            text = "${formatCompactCount(views.toInt())} views",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AvatarBadge(
+    url: String,
+    name: String,
+    sizeDp: Int = 42
+) {
+    // Expressive rounded squircle avatar container
+    val shape = RoundedCornerShape(15.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primaryContainer)
+    ) {
+        if (url.isNotBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = "$name avatar",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = name.firstOrNull()?.uppercase() ?: "X",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+fun QuotedTweetCard(
+    quoted: QuotedTweet,
+    onMediaClick: (Int) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AvatarBadge(
+                    url = quoted.author.avatarUrl,
+                    name = quoted.author.name,
+                    sizeDp = 24
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = quoted.author.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (quoted.author.isVerified) {
+                    Spacer(Modifier.width(3.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Verified,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "@${quoted.author.handle}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (quoted.createdAt.isNotBlank()) {
+                    Text(
+                        text = " · ${quoted.createdAt}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (quoted.text.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = quoted.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (quoted.media.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                MediaGrid(
+                    media = quoted.media,
+                    onMediaClick = onMediaClick
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveActionPill(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    active: Boolean,
+    activeContainer: Color,
+    activeContent: Color,
+    onClick: () -> Unit
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (active) activeContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        label = "pillContainer"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (active) activeContent else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "pillContent"
+    )
+    // Expressive shape morph: fuller pill when inactive, tighter squircle when active
+    val cornerRadius by animateDpAsState(
+        targetValue = if (active) 12.dp else 20.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "pillCorner"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (active) 1.16f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "iconScale"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier
+                    .size(17.dp)
+                    .scale(iconScale)
+            )
+            if (label.isNotBlank()) {
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
+                    )
+                )
+            }
+        }
+    }
+}
+
+fun formatTweetText(text: String, highlightColor: Color): AnnotatedString {
+    val regex = Regex("""([@#][A-Za-z0-9_]+|https?://\S+)""")
+    return buildAnnotatedString {
+        append(text)
+        regex.findAll(text).forEach { match ->
+            addStyle(
+                style = SpanStyle(
+                    color = highlightColor,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                start = match.range.first,
+                end = match.range.last + 1
+            )
+        }
+    }
+}
+
+fun formatCompactCount(count: Int): String = when {
+    count <= 0 -> ""
+    count < 1_000 -> count.toString()
+    count < 10_000 -> String.format("%.1fK", count / 1_000f).removeSuffix(".0K").let {
+        if (it.endsWith("K")) it else "${it}K"
+    }
+    count < 1_000_000 -> "${count / 1_000}K"
+    else -> String.format("%.1fM", count / 1_000_000f)
+}

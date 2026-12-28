@@ -1,0 +1,172 @@
+package com.ptichka.client
+
+import com.ptichka.client.data.XGraphQlParser
+import com.ptichka.client.model.MediaType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class XGraphQlParserTest {
+
+    @Test
+    fun parsesHomeTimelineWithVideoAndQuotedTweet() {
+        val sampleGraphQl = """
+            {
+              "data": {
+                "home": {
+                  "home_timeline_urt": {
+                    "instructions": [
+                      {
+                        "type": "TimelineAddEntries",
+                        "entries": [
+                          {
+                            "entryId": "tweet-1870001",
+                            "content": {
+                              "itemContent": {
+                                "tweet_results": {
+                                  "result": {
+                                    "__typename": "Tweet",
+                                    "rest_id": "1870001",
+                                    "core": {
+                                      "user_results": {
+                                        "result": {
+                                          "rest_id": "42",
+                                          "is_blue_verified": true,
+                                          "legacy": {
+                                            "name": "Ada Lovelace",
+                                            "screen_name": "ada_dev",
+                                            "profile_image_url_https": "https://pbs.twimg.com/profile_images/1/pic_normal.jpg"
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "views": { "count": "12500" },
+                                    "legacy": {
+                                      "id_str": "1870001",
+                                      "full_text": "Check out this expressive clip! https://t.co/vid123 https://t.co/qt456",
+                                      "created_at": "Mon Dec 28 10:00:00 +0000 2026",
+                                      "favorite_count": 321,
+                                      "retweet_count": 45,
+                                      "reply_count": 12,
+                                      "quote_count": 9,
+                                      "favorited": true,
+                                      "retweeted": false,
+                                      "entities": {
+                                        "urls": [
+                                          {
+                                            "url": "https://t.co/qt456",
+                                            "expanded_url": "https://x.com/materialdesign/status/999000",
+                                            "display_url": "x.com/materialdesign..."
+                                          }
+                                        ]
+                                      },
+                                      "extended_entities": {
+                                        "media": [
+                                          {
+                                            "id_str": "m99",
+                                            "type": "video",
+                                            "url": "https://t.co/vid123",
+                                            "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/99/img/thumb.jpg",
+                                            "original_info": { "width": 1280, "height": 720 },
+                                            "video_info": {
+                                              "duration_millis": 14500,
+                                              "variants": [
+                                                { "content_type": "application/x-mpegURL", "url": "https://video.twimg.com/pl.m3u8" },
+                                                { "bitrate": 432000, "content_type": "video/mp4", "url": "https://video.twimg.com/low.mp4" },
+                                                { "bitrate": 2176000, "content_type": "video/mp4", "url": "https://video.twimg.com/hd.mp4" }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "quoted_status_result": {
+                                      "result": {
+                                        "__typename": "Tweet",
+                                        "rest_id": "999000",
+                                        "core": {
+                                          "user_results": {
+                                            "result": {
+                                              "legacy": {
+                                                "name": "Material Design",
+                                                "screen_name": "materialdesign"
+                                              }
+                                            }
+                                          }
+                                        },
+                                        "legacy": {
+                                          "id_str": "999000",
+                                          "full_text": "Spring physics everywhere!",
+                                          "created_at": "Mon Dec 28 08:00:00 +0000 2026"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val tweets = XGraphQlParser.parseTweetsFromGraphQl(sampleGraphQl)
+        assertEquals(1, tweets.size)
+
+        val t = tweets.first()
+        assertEquals("1870001", t.id)
+        assertEquals("Ada Lovelace", t.author.name)
+        assertEquals("ada_dev", t.author.handle)
+        assertTrue(t.author.avatarUrl.contains("_400x400."))
+        assertEquals("Check out this expressive clip!", t.text)
+        assertEquals(321, t.likeCount)
+        assertTrue(t.isLiked)
+        assertEquals(12500L, t.viewCount)
+
+        assertEquals(1, t.media.size)
+        val vid = t.media.first()
+        assertEquals(MediaType.VIDEO, vid.type)
+        assertEquals("https://video.twimg.com/hd.mp4", vid.mediaUrl)
+        assertEquals("https://video.twimg.com/pl.m3u8", vid.hlsUrl)
+        assertEquals(14500L, vid.durationMs)
+
+        val qt = t.quotedTweet
+        assertNotNull(qt)
+        assertEquals("999000", qt!!.id)
+        assertEquals("materialdesign", qt.author.handle)
+        assertEquals("Spring physics everywhere!", qt.text)
+    }
+
+    @Test
+    fun parsesDomFallbackTweets() {
+        val domJson = """
+            [
+              {
+                "id": "555111",
+                "name": "Jane Doe",
+                "handle": "@janedoe",
+                "text": "Hello from DOM fallback",
+                "likeCount": 18,
+                "isLiked": true,
+                "media": [
+                  { "type": "photo", "url": "https://pbs.twimg.com/media/abc.jpg" }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val tweets = XGraphQlParser.parseDomFallbackTweets(domJson)
+        assertEquals(1, tweets.size)
+        assertEquals("555111", tweets[0].id)
+        assertEquals("janedoe", tweets[0].author.handle)
+        assertEquals(18, tweets[0].likeCount)
+        assertTrue(tweets[0].isLiked)
+        assertEquals(1, tweets[0].media.size)
+    }
+}

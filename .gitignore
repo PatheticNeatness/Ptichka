@@ -1,0 +1,22 @@
+# Gradle / Android build artifacts
+.gradle/
+build/
+app/build/
+.kotlin/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Local machine config & signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
