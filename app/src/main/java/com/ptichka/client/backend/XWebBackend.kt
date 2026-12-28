@@ -98,6 +98,7 @@ class XWebBackend(private val appContext: Context) {
 
     private var webView: WebView? = null
     private var pendingIntentCompose: PendingCompose? = null
+    private var pendingIntentRetweetId: String? = null
 
     private data class PendingCompose(
         val text: String,
@@ -187,6 +188,9 @@ class XWebBackend(private val appContext: Context) {
                     if (url != null && url.contains("/intent/tweet") && pendingIntentCompose != null) {
                         pendingIntentCompose = null
                         view.evaluateJavascript(XWebScripts.AUTO_SUBMIT_WEB_COMPOSER_SCRIPT, null)
+                    } else if (url != null && url.contains("/intent/retweet") && pendingIntentRetweetId != null) {
+                        pendingIntentRetweetId = null
+                        view.evaluateJavascript(XWebScripts.AUTO_CONFIRM_RETWEET_INTENT_SCRIPT, null)
                     } else if (url != null && url.contains("/status/")) {
                         scheduleDomScrapes(view)
                         mainHandler.postDelayed({
@@ -840,8 +844,27 @@ class XWebBackend(private val appContext: Context) {
                 "retweet" -> {
                     val tweetId = obj.optString("tweetId")
                     val retweeted = obj.optBoolean("retweeted")
-                    if (!ok && tweetId.isNotBlank()) {
+                    if (!ok && method == "needs_retweet_intent" && tweetId.isNotBlank()) {
+                        pendingIntentRetweetId = tweetId
+                        mainHandler.post {
+                            getOrCreateWebView().loadUrl("https://x.com/intent/retweet?tweet_id=${Uri.encode(tweetId)}")
+                        }
+                    } else if (!ok && tweetId.isNotBlank()) {
                         _events.tryEmit(BackendEvent.RetweetReverted(tweetId, !retweeted))
+                        _events.tryEmit(
+                            BackendEvent.ActionFeedback(
+                                message = "Could not sync repost ($error)",
+                                isError = true
+                            )
+                        )
+                    }
+                }
+
+                "retweet_intent" -> {
+                    if (ok) {
+                        _events.tryEmit(BackendEvent.ActionFeedback("Reposted!"))
+                        mainHandler.postDelayed({ loadHome(forceReload = false) }, 1200L)
+                    } else {
                         _events.tryEmit(
                             BackendEvent.ActionFeedback(
                                 message = "Could not sync repost ($error)",

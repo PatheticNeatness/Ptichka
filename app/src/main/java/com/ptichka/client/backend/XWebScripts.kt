@@ -27,6 +27,7 @@ object XWebScripts {
             window.__ptichkaInstalled = true;
             window.__ptichkaOps = window.__ptichkaOps || {};
             window.__ptichkaBearer = "$X_WEB_BEARER";
+            window.__ptichkaGraphQlBase = 'https://x.com/i/api/graphql';
             window.__ptichkaLastUrl = String(window.location ? window.location.href : '');
             window.__ptichkaLastScrapeMs = 0;
 
@@ -52,9 +53,14 @@ object XWebScripts {
             // Match both x.com/i/api/graphql/<qid>/<op> and api.x.com/graphql/<qid>/<op>
             function inspectGraphQlUrl(url) {
                 var s = String(url || '');
-                var m = s.match(/(?:\/i\/api)?\/graphql\/([^\/?]+)\/([^\/?]+)/);
-                if (m && m[1] && m[2]) {
-                    return { queryId: m[1], opName: m[2] };
+                var m = s.match(/(https?:\/\/[^\/]+(?:\/i\/api)?\/graphql)\/([^\/?]+)\/([^\/?]+)/);
+                if (m && m[2] && m[3]) {
+                    window.__ptichkaGraphQlBase = m[1];
+                    return { queryId: m[2], opName: m[3] };
+                }
+                var rel = s.match(/((?:\/i\/api)?\/graphql)\/([^\/?]+)\/([^\/?]+)/);
+                if (rel && rel[2] && rel[3]) {
+                    return { queryId: rel[2], opName: rel[3] };
                 }
                 if (s.indexOf('/2/timeline/') !== -1 || s.indexOf('/1.1/statuses/') !== -1) {
                     return { queryId: '', opName: 'RestTimeline' };
@@ -199,24 +205,40 @@ object XWebScripts {
                 return origSend.apply(this, arguments);
             };
 
-            // 3. Harvest queryIds from X's webpack chunks
+            // 3. Harvest queryIds from ALL loaded webpack chunk arrays (both key orders)
             window.__ptichkaHarvestOps = function() {
                 try {
-                    var chunks = window.webpackChunk_twitter_responsive_web;
-                    if (!Array.isArray(chunks)) return;
-                    for (var i = 0; i < chunks.length; i++) {
-                        var modMap = chunks[i] && chunks[i][1];
-                        if (!modMap || typeof modMap !== 'object') continue;
-                        var keys = Object.keys(modMap);
-                        for (var k = 0; k < keys.length; k++) {
-                            var fn = modMap[keys[k]];
-                            if (typeof fn !== 'function') continue;
-                            var src = Function.prototype.toString.call(fn);
-                            if (src.indexOf('operationName') === -1 || src.indexOf('queryId') === -1) continue;
-                            var rx = /queryId\s*:\s*["']([^"']+)["'][^}]{0,140}?operationName\s*:\s*["']([^"']+)["']/g;
-                            var match;
-                            while ((match = rx.exec(src)) !== null) {
-                                window.__ptichkaOps[match[2]] = match[1];
+                    var chunkNames = Object.keys(window).filter(function(k) {
+                        return k.indexOf('webpackChunk') === 0 && Array.isArray(window[k]);
+                    });
+                    if (Array.isArray(window.webpackChunk_twitter_responsive_web) &&
+                        chunkNames.indexOf('webpackChunk_twitter_responsive_web') === -1) {
+                        chunkNames.push('webpackChunk_twitter_responsive_web');
+                    }
+                    var rxForward = /queryId\s*:\s*["']([^"']+)["'][^}]{0,180}?operationName\s*:\s*["']([^"']+)["']/g;
+                    var rxReverse = /operationName\s*:\s*["']([^"']+)["'][^}]{0,180}?queryId\s*:\s*["']([^"']+)["']/g;
+
+                    for (var c = 0; c < chunkNames.length; c++) {
+                        var chunks = window[chunkNames[c]];
+                        if (!Array.isArray(chunks)) continue;
+                        for (var i = 0; i < chunks.length; i++) {
+                            var modMap = chunks[i] && chunks[i][1];
+                            if (!modMap || typeof modMap !== 'object') continue;
+                            var keys = Object.keys(modMap);
+                            for (var k = 0; k < keys.length; k++) {
+                                var fn = modMap[keys[k]];
+                                if (typeof fn !== 'function') continue;
+                                var src = Function.prototype.toString.call(fn);
+                                if (src.indexOf('operationName') === -1 || src.indexOf('queryId') === -1) continue;
+                                rxForward.lastIndex = 0;
+                                var match;
+                                while ((match = rxForward.exec(src)) !== null) {
+                                    window.__ptichkaOps[match[2]] = match[1];
+                                }
+                                rxReverse.lastIndex = 0;
+                                while ((match = rxReverse.exec(src)) !== null) {
+                                    window.__ptichkaOps[match[1]] = match[2];
+                                }
                             }
                         }
                     }
@@ -499,37 +521,61 @@ object XWebScripts {
                     }
                 } catch (e) {}
 
-                // Strategy 2: Execute authenticated GraphQL mutation inside X's origin
+                // Strategy 2: Execute authenticated GraphQL mutation using live harvested queryId
                 try {
                     if (window.__ptichkaHarvestOps) window.__ptichkaHarvestOps();
-                    var opName = wantLike ? 'FavoriteTweet' : 'UnfavoriteTweet';
-                    var queryId = (window.__ptichkaOps && window.__ptichkaOps[opName]) ||
-                        (wantLike ? 'lI07N6Otwv1PhnEgXILM7A' : 'ZYKSe-w7KEslx3JhSIk5LA');
                     var ct0 = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('ct0') : '';
                     if (!ct0) {
                         report(false, 'graphql', 'Not signed in to X (missing ct0 token)');
                         return;
                     }
-                    var resp = await fetch('https://x.com/i/api/graphql/' + queryId + '/' + opName, {
+                    var headers = {
+                        'content-type': 'application/json',
+                        'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
+                        'x-csrf-token': ct0,
+                        'x-twitter-active-user': 'yes',
+                        'x-twitter-auth-type': 'OAuth2Session',
+                        'x-twitter-client-language': 'en'
+                    };
+                    var opName = wantLike ? 'FavoriteTweet' : 'UnfavoriteTweet';
+                    var queryId = window.__ptichkaOps && window.__ptichkaOps[opName];
+                    var gqlBase = window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql';
+                    if (queryId) {
+                        var resp = await fetch(gqlBase + '/' + queryId + '/' + opName, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: headers,
+                            body: JSON.stringify({
+                                variables: { tweet_id: tweetId },
+                                queryId: queryId
+                            })
+                        });
+                        if (resp.ok) {
+                            report(true, 'graphql');
+                            return;
+                        }
+                    }
+
+                    // Strategy 3: Static v1.1 REST fallback (immune to GraphQL queryId rotation)
+                    var restPath = wantLike
+                        ? 'https://x.com/i/api/1.1/favorites/create.json'
+                        : 'https://x.com/i/api/1.1/favorites/destroy.json';
+                    var restResp = await fetch(restPath, {
                         method: 'POST',
                         credentials: 'include',
                         headers: {
-                            'content-type': 'application/json',
+                            'content-type': 'application/x-www-form-urlencoded',
                             'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
                             'x-csrf-token': ct0,
                             'x-twitter-active-user': 'yes',
-                            'x-twitter-auth-type': 'OAuth2Session',
-                            'x-twitter-client-language': 'en'
+                            'x-twitter-auth-type': 'OAuth2Session'
                         },
-                        body: JSON.stringify({
-                            variables: { tweet_id: tweetId },
-                            queryId: queryId
-                        })
+                        body: 'id=' + encodeURIComponent(tweetId)
                     });
-                    if (resp.ok) {
-                        report(true, 'graphql');
+                    if (restResp.ok || restResp.status === 139) {
+                        report(true, 'rest');
                     } else {
-                        report(false, 'graphql', 'HTTP ' + resp.status);
+                        report(false, 'rest', 'HTTP ' + restResp.status);
                     }
                 } catch (e) {
                     report(false, 'graphql', String(e));
@@ -558,31 +604,97 @@ object XWebScripts {
                     } catch (e) {}
                 }
 
+                // Strategy 1: Click real DOM retweet/unretweet button + confirm menu item
+                try {
+                    var link = document.querySelector('article[data-testid="tweet"] a[href*="/status/' + tweetId + '"]');
+                    var art = link ? link.closest('article[data-testid="tweet"]') : null;
+                    if (art) {
+                        var selector = wantRt ? '[data-testid="retweet"]' : '[data-testid="unretweet"]';
+                        var btn = art.querySelector(selector);
+                        if (btn) {
+                            btn.click();
+                            var confirmSel = wantRt ? '[data-testid="retweetConfirm"]' : '[data-testid="unretweetConfirm"]';
+                            var clickedConfirm = await new Promise(function(resolve) {
+                                var tries = 0;
+                                var t = setInterval(function() {
+                                    tries++;
+                                    var confirmBtn = document.querySelector(confirmSel);
+                                    if (confirmBtn) {
+                                        clearInterval(t);
+                                        confirmBtn.click();
+                                        resolve(true);
+                                    } else if (tries >= 12) {
+                                        clearInterval(t);
+                                        resolve(false);
+                                    }
+                                }, 80);
+                            });
+                            if (clickedConfirm) {
+                                report(true, 'dom');
+                                return;
+                            }
+                        }
+                    }
+                } catch (e) {}
+
+                // Strategy 2: Execute GraphQL mutation using live harvested queryId
                 try {
                     if (window.__ptichkaHarvestOps) window.__ptichkaHarvestOps();
-                    var opName = wantRt ? 'CreateRetweet' : 'DeleteRetweet';
-                    var queryId = (window.__ptichkaOps && window.__ptichkaOps[opName]) ||
-                        (wantRt ? 'ojPdsZsimiJrUGLR1sjUtA' : 'iQtK4dl5hBmXewYZuEOKVw');
                     var ct0 = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('ct0') : '';
                     if (!ct0) {
                         report(false, 'graphql', 'Not signed in');
                         return;
                     }
-                    var variables = wantRt ? { tweet_id: tweetId, dark_request: false } : { source_tweet_id: tweetId, dark_request: false };
-                    var resp = await fetch('https://x.com/i/api/graphql/' + queryId + '/' + opName, {
+                    var opName = wantRt ? 'CreateRetweet' : 'DeleteRetweet';
+                    var queryId = window.__ptichkaOps && window.__ptichkaOps[opName];
+                    var gqlBase = window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql';
+                    var variables = wantRt
+                        ? { tweet_id: tweetId, dark_request: false }
+                        : { source_tweet_id: tweetId, dark_request: false };
+
+                    if (queryId) {
+                        var gqlResp = await fetch(gqlBase + '/' + queryId + '/' + opName, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: {
+                                'content-type': 'application/json',
+                                'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
+                                'x-csrf-token': ct0,
+                                'x-twitter-active-user': 'yes',
+                                'x-twitter-auth-type': 'OAuth2Session',
+                                'x-twitter-client-language': 'en'
+                            },
+                            body: JSON.stringify({ variables: variables, queryId: queryId })
+                        });
+                        if (gqlResp.ok) {
+                            report(true, 'graphql');
+                            return;
+                        }
+                    }
+
+                    // Strategy 3: Static v1.1 REST endpoint fallback (no rotating queryId hash)
+                    var restUrl = wantRt
+                        ? ('https://x.com/i/api/1.1/statuses/retweet/' + encodeURIComponent(tweetId) + '.json')
+                        : ('https://x.com/i/api/1.1/statuses/unretweet/' + encodeURIComponent(tweetId) + '.json');
+                    var restResp = await fetch(restUrl, {
                         method: 'POST',
                         credentials: 'include',
                         headers: {
-                            'content-type': 'application/json',
+                            'content-type': 'application/x-www-form-urlencoded',
                             'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
                             'x-csrf-token': ct0,
                             'x-twitter-active-user': 'yes',
-                            'x-twitter-auth-type': 'OAuth2Session',
-                            'x-twitter-client-language': 'en'
+                            'x-twitter-auth-type': 'OAuth2Session'
                         },
-                        body: JSON.stringify({ variables: variables, queryId: queryId })
+                        body: 'id=' + encodeURIComponent(tweetId)
                     });
-                    report(resp.ok, 'graphql', resp.ok ? '' : 'HTTP ' + resp.status);
+                    if (restResp.ok) {
+                        report(true, 'rest');
+                    } else if (wantRt) {
+                        report(false, 'needs_retweet_intent', 'HTTP ' + restResp.status);
+                    } else {
+                        report(false, 'rest', 'HTTP ' + restResp.status);
+                    }
                 } catch (e) {
                     report(false, 'graphql', String(e));
                 }
@@ -658,7 +770,8 @@ object XWebScripts {
                             responsive_web_enhance_cards_enabled: false
                         };
 
-                        var resp = await fetch('https://x.com/i/api/graphql/' + queryId + '/CreateTweet', {
+                        var gqlBase = window.__ptichkaGraphQlBase || 'https://x.com/i/api/graphql';
+                        var resp = await fetch(gqlBase + '/' + queryId + '/CreateTweet', {
                             method: 'POST',
                             credentials: 'include',
                             headers: {
@@ -687,6 +800,37 @@ object XWebScripts {
             })();
         """.trimIndent()
     }
+
+    val AUTO_CONFIRM_RETWEET_INTENT_SCRIPT: String = """
+        (function() {
+            var attempts = 0;
+            var timer = setInterval(function() {
+                attempts++;
+                var btn = document.querySelector('[data-testid="confirmationSheetConfirm"], [data-testid="retweetConfirm"]');
+                if (btn) {
+                    clearInterval(timer);
+                    btn.click();
+                    try {
+                        window.PtichkaBridge.onActionResult(JSON.stringify({
+                            action: 'retweet_intent',
+                            ok: true,
+                            method: 'dom_intent'
+                        }));
+                    } catch (e) {}
+                } else if (attempts > 25) {
+                    clearInterval(timer);
+                    try {
+                        window.PtichkaBridge.onActionResult(JSON.stringify({
+                            action: 'retweet_intent',
+                            ok: false,
+                            method: 'dom_intent',
+                            error: 'Repost confirm button not found'
+                        }));
+                    } catch (e) {}
+                }
+            }, 250);
+        })();
+    """.trimIndent()
 
     val AUTO_SUBMIT_WEB_COMPOSER_SCRIPT: String = """
         (function() {
