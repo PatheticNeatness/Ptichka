@@ -55,4 +55,30 @@ class UpdateCheckerTest {
         )
         assertEquals(18500000L, release.apkSizeBytes)
     }
+
+    @Test
+    fun parsesLastFiveNonDraftReleasesAndFormatsChangelog() {
+        val releasesJson = """
+            [
+              { "tag_name": "v1.0.9-draft", "draft": true, "body": "WIP" },
+              { "tag_name": "v1.0.8", "name": "Ptichka v1.0.8", "published_at": "2026-12-28T13:55:00Z", "body": "## What's New in Ptichka v1.0.8\n- **Changelog:** Last 5 versions\n- Fixed `Open X Web` button" },
+              { "tag_name": "v1.0.7", "name": "Ptichka v1.0.7", "published_at": "2026-12-28T06:47:44Z", "body": "- Fixed repost 404" },
+              { "tag_name": "v1.0.6", "name": "Ptichka v1.0.6", "published_at": "2026-12-27T18:00:00Z", "body": "- Share copy link" },
+              { "tag_name": "v1.0.5", "name": "Ptichka v1.0.5", "published_at": "2026-12-26T18:00:00Z", "body": "- Retweet fix" },
+              { "tag_name": "v1.0.4", "name": "Ptichka v1.0.4", "published_at": "2026-12-25T18:00:00Z", "body": "- Profiles & translation" },
+              { "tag_name": "v1.0.3", "name": "Ptichka v1.0.3", "published_at": "2026-12-24T18:00:00Z", "body": "- Older release" }
+            ]
+        """.trimIndent()
+
+        val releases = UpdateChecker.parseReleasesListJson(releasesJson, limit = 5)
+        assertEquals(5, releases.size)
+        assertEquals(listOf("v1.0.8", "v1.0.7", "v1.0.6", "v1.0.5", "v1.0.4"), releases.map { it.tagName })
+
+        val lines = UpdateChecker.formatChangelogLines(releases.first().changelog)
+        assertEquals(
+            listOf("• Changelog: Last 5 versions", "• Fixed Open X Web button"),
+            lines
+        )
+        assertEquals("Dec 28, 2026", UpdateChecker.formatReleaseDate(releases.first().publishedAt))
+    }
 }

@@ -8,10 +8,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 @Immutable
 data class AppReleaseInfo(
@@ -62,16 +67,35 @@ sealed interface UpdateCheckState {
     data class Error(val message: String) : UpdateCheckState
 }
 
+data class UpdateCheckResult(
+    val state: UpdateCheckState,
+    val recentReleases: List<AppReleaseInfo> = emptyList()
+)
+
 object UpdateChecker {
+    private const val RECENT_RELEASES_LIMIT = 5
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
     }
 
+    private fun releasesListApiUrl(perPage: Int = 8): String =
+        "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=$perPage"
+
     suspend fun checkForUpdates(
         currentVersion: String = BuildConfig.VERSION_NAME,
-        apiUrl: String = BuildConfig.GITHUB_RELEASES_API_URL
-    ): UpdateCheckState = withContext(Dispatchers.IO) {
+        apiUrl: String = releasesListApiUrl()
+    ): UpdateCheckState = checkForUpdatesWithHistory(
+        currentVersion = currentVersion,
+        apiUrl = apiUrl
+    ).state
+
+    suspend fun checkForUpdatesWithHistory(
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        limit: Int = RECENT_RELEASES_LIMIT,
+        apiUrl: String = releasesListApiUrl()
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         try {
             connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
@@ -84,43 +108,101 @@ object UpdateChecker {
 
             val code = connection.responseCode
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return@withContext UpdateCheckState.UpToDate(
-                    currentVersion = currentVersion,
-                    latestVersion = currentVersion,
-                    releaseUrl = BuildConfig.GITHUB_REPO_URL + "/releases"
+                return@withContext UpdateCheckResult(
+                    state = UpdateCheckState.UpToDate(
+                        currentVersion = currentVersion,
+                        latestVersion = currentVersion,
+                        releaseUrl = BuildConfig.GITHUB_REPO_URL + "/releases"
+                    )
                 )
             }
             if (code !in 200..299) {
-                return@withContext UpdateCheckState.Error("GitHub returned HTTP $code")
+                return@withContext UpdateCheckResult(
+                    state = UpdateCheckState.Error("GitHub returned HTTP $code")
+                )
             }
 
             val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val release = parseLatestReleaseJson(body)
-                ?: return@withContext UpdateCheckState.Error("Invalid release response from GitHub")
+            val recentReleases = parseReleasesListJson(body, limit = limit)
+            val latest = recentReleases.firstOrNull()
+                ?: return@withContext UpdateCheckResult(
+                    state = UpdateCheckState.UpToDate(
+                        currentVersion = currentVersion,
+                        latestVersion = currentVersion,
+                        releaseUrl = BuildConfig.GITHUB_REPO_URL + "/releases"
+                    )
+                )
 
-            if (isNewerVersion(release.tagName, currentVersion)) {
+            val state = if (isNewerVersion(latest.tagName, currentVersion)) {
                 UpdateCheckState.UpdateAvailable(
                     currentVersion = currentVersion,
-                    release = release
+                    release = latest
                 )
             } else {
                 UpdateCheckState.UpToDate(
                     currentVersion = currentVersion,
-                    latestVersion = release.versionName,
-                    releaseUrl = release.htmlUrl
+                    latestVersion = latest.versionName,
+                    releaseUrl = latest.htmlUrl
                 )
             }
+            UpdateCheckResult(state = state, recentReleases = recentReleases)
         } catch (e: Exception) {
-            UpdateCheckState.Error(e.localizedMessage ?: "Network error while checking updates")
+            UpdateCheckResult(
+                state = UpdateCheckState.Error(e.localizedMessage ?: "Network error while checking updates")
+            )
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    suspend fun fetchRecentReleases(
+        limit: Int = RECENT_RELEASES_LIMIT,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        apiUrl: String = releasesListApiUrl()
+    ): Result<List<AppReleaseInfo>> = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Ptichka-Android/$currentVersion")
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("GitHub returned HTTP $code"))
+            }
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            Result.success(parseReleasesListJson(body, limit = limit))
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    fun parseReleasesListJson(rawJson: String, limit: Int = RECENT_RELEASES_LIMIT): List<AppReleaseInfo> {
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        return when (root) {
+            is JsonArray -> root.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                if (obj.bool("draft") == true) return@mapNotNull null
+                parseReleaseObject(obj)
+            }.take(limit)
+
+            is JsonObject -> listOfNotNull(parseReleaseObject(root)).take(limit)
+            else -> emptyList()
         }
     }
 
     fun parseLatestReleaseJson(rawJson: String): AppReleaseInfo? {
         val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
             ?: return null
+        return parseReleaseObject(obj)
+    }
 
+    private fun parseReleaseObject(obj: JsonObject): AppReleaseInfo? {
         val tagName = obj.str("tag_name")?.trim().orEmpty()
         if (tagName.isBlank()) return null
 
@@ -154,6 +236,57 @@ object UpdateChecker {
             apkSizeBytes = preferredApk?.long("size"),
             publishedAt = publishedAt
         )
+    }
+
+    /**
+     * Converts raw GitHub release markdown notes into clean, readable lines for the in-app changelog.
+     */
+    fun formatChangelogLines(rawChangelog: String): List<String> {
+        if (rawChangelog.isBlank()) return emptyList()
+        return rawChangelog
+            .replace("\r\n", "\n")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { line ->
+                // Skip redundant top-level "What's New in Ptichka vX.Y.Z" headings
+                line.startsWith("#") && (
+                    line.contains("what's new", ignoreCase = true) ||
+                        line.contains("ptichka", ignoreCase = true)
+                    )
+            }
+            .map { line ->
+                val isBullet = line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ")
+                val withoutPrefix = when {
+                    line.startsWith("### ") -> line.removePrefix("### ").trim()
+                    line.startsWith("## ") -> line.removePrefix("## ").trim()
+                    line.startsWith("# ") -> line.removePrefix("# ").trim()
+                    line.startsWith("- ") -> line.removePrefix("- ").trim()
+                    line.startsWith("* ") -> line.removePrefix("* ").trim()
+                    line.startsWith("• ") -> line.removePrefix("• ").trim()
+                    else -> line
+                }
+                val cleaned = withoutPrefix
+                    .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+                    .replace(Regex("__([^_]+)__"), "$1")
+                    .replace(Regex("`([^`]+)`"), "$1")
+                    .replace(Regex("\\*([^*]+)\\*"), "$1")
+                    .trim()
+                if (isBullet && cleaned.isNotEmpty()) "• $cleaned" else cleaned
+            }
+            .filter { it.isNotBlank() }
+            .toList()
+    }
+
+    fun formatReleaseDate(isoDate: String): String {
+        if (isoDate.isBlank()) return ""
+        return runCatching {
+            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val parsed: Date = parser.parse(isoDate) ?: return ""
+            SimpleDateFormat("MMM d, yyyy", Locale.ENGLISH).format(parsed)
+        }.getOrElse { "" }
     }
 
     /**
@@ -194,4 +327,5 @@ object UpdateChecker {
 
     private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+    private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 }

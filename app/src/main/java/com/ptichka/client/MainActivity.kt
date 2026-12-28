@@ -423,6 +423,8 @@ private fun PtichkaRoot(
                     currentUserProfile = state.currentUserProfile,
                     manualHandle = state.manualHandle,
                     updateState = state.updateCheckState,
+                    recentReleases = state.recentReleases,
+                    isLoadingRecentReleases = state.isLoadingRecentReleases,
                     onSelectMode = viewModel::updateThemeMode,
                     onSelectSeed = viewModel::updateColorSeed,
                     onToggleDynamicColor = viewModel::updateDynamicColor,

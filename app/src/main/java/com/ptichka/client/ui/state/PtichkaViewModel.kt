@@ -69,6 +69,8 @@ data class PtichkaUiState(
     val mediaViewer: MediaViewerPayload? = null,
     val showSettingsSheet: Boolean = false,
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
+    val recentReleases: List<AppReleaseInfo> = emptyList(),
+    val isLoadingRecentReleases: Boolean = false,
     val isRefreshing: Boolean = false
 )
 
@@ -839,8 +841,27 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun setShowSettingsSheet(show: Boolean) {
         _uiState.update { it.copy(showSettingsSheet = show) }
-        if (show && _uiState.value.backendStatus.isSignedIn) {
-            backend.fetchCurrentUserProfile()
+        if (show) {
+            if (_uiState.value.backendStatus.isSignedIn) {
+                backend.fetchCurrentUserProfile()
+            }
+            if (_uiState.value.recentReleases.isEmpty() && !_uiState.value.isLoadingRecentReleases) {
+                loadRecentReleases()
+            }
+        }
+    }
+
+    fun loadRecentReleases() {
+        if (_uiState.value.isLoadingRecentReleases) return
+        _uiState.update { it.copy(isLoadingRecentReleases = true) }
+        viewModelScope.launch {
+            val result = UpdateChecker.fetchRecentReleases(limit = 5)
+            _uiState.update { state ->
+                state.copy(
+                    isLoadingRecentReleases = false,
+                    recentReleases = result.getOrNull()?.takeIf { it.isNotEmpty() } ?: state.recentReleases
+                )
+            }
         }
     }
 
@@ -871,10 +892,22 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     fun checkForUpdates() {
         val current = _uiState.value.updateCheckState
         if (current is UpdateCheckState.Checking || current is UpdateCheckState.Downloading) return
-        _uiState.update { it.copy(updateCheckState = UpdateCheckState.Checking) }
+        _uiState.update {
+            it.copy(
+                updateCheckState = UpdateCheckState.Checking,
+                isLoadingRecentReleases = true
+            )
+        }
         viewModelScope.launch {
-            val result = UpdateChecker.checkForUpdates()
-            _uiState.update { it.copy(updateCheckState = result) }
+            val checkResult = UpdateChecker.checkForUpdatesWithHistory(limit = 5)
+            val result = checkResult.state
+            _uiState.update { state ->
+                state.copy(
+                    updateCheckState = result,
+                    isLoadingRecentReleases = false,
+                    recentReleases = checkResult.recentReleases.ifEmpty { state.recentReleases }
+                )
+            }
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
                     _snackbarMessages.tryEmit("Update ${result.release.tagName} is available!")

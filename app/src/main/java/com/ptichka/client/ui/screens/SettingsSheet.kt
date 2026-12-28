@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -81,6 +84,7 @@ import com.ptichka.client.BuildConfig
 import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.TweetTranslator
 import com.ptichka.client.data.UpdateCheckState
+import com.ptichka.client.data.UpdateChecker
 import com.ptichka.client.model.AppSettings
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
@@ -103,6 +107,8 @@ fun SettingsSheet(
     currentUserProfile: CurrentUserProfile?,
     manualHandle: String = "",
     updateState: UpdateCheckState,
+    recentReleases: List<AppReleaseInfo> = emptyList(),
+    isLoadingRecentReleases: Boolean = false,
     onSelectMode: (ThemeMode) -> Unit,
     onSelectSeed: (ColorSeed) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
@@ -389,18 +395,25 @@ fun SettingsSheet(
                                     onOpenOwnProfile(effectiveHandle)
                                 },
                                 shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("View my profile (@$effectiveHandle)")
+                                Text(
+                                    text = "View my profile (@$effectiveHandle)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                         }
 
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
                         ) {
                             FilledTonalButton(
                                 onClick = {
@@ -408,11 +421,19 @@ fun SettingsSheet(
                                     onOpenWebBackend()
                                 },
                                 shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
                             ) {
                                 Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Open X Web")
+                                Text(
+                                    text = "Open X Web",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Button(
                                 onClick = {
@@ -424,11 +445,19 @@ fun SettingsSheet(
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer
                                 ),
                                 shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Log out")
+                                Text(
+                                    text = "Log out",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -437,11 +466,16 @@ fun SettingsSheet(
                         FilledTonalButton(
                             onClick = onClearWebCache,
                             shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Clear X web cache & resync feed")
+                            Text(
+                                text = "Clear X web cache & resync feed",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     } else {
                         Button(
@@ -682,7 +716,136 @@ fun SettingsSheet(
 
             Spacer(Modifier.height(20.dp))
 
-            // ---- 4. App Updates Section ----
+            // ---- 4. Appearance Section ----
+            Text(
+                text = "Appearance",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                ThemeMode.entries.forEach { mode ->
+                    val checked = settings.themeMode == mode
+                    val icon = when (mode) {
+                        ThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
+                        ThemeMode.LIGHT -> Icons.Rounded.LightMode
+                        ThemeMode.DARK -> Icons.Rounded.DarkMode
+                    }
+                    ToggleButton(
+                        checked = checked,
+                        onCheckedChange = { if (it) onSelectMode(mode) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(mode.label, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Android Dynamic Color",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Match your system wallpaper palette",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.useDynamicColor,
+                            onCheckedChange = onToggleDynamicColor
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            Text(
+                text = "Color seed",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(10.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ColorSeed.entries.forEach { seed ->
+                    val selected = !settings.useDynamicColor && settings.colorSeed == seed
+                    Surface(
+                        onClick = { onSelectSeed(seed) },
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        border = BorderStroke(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+                                SwatchDot(Color(seed.previewPrimaryHex))
+                                SwatchDot(Color(seed.previewSecondaryHex))
+                                SwatchDot(Color(seed.previewTertiaryHex))
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = seed.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = seed.subtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(Modifier.height(18.dp))
+
+            // ---- 5. App Updates Section (at the very bottom) ----
             Text(
                 text = "App updates",
                 style = MaterialTheme.typography.titleSmall,
@@ -795,13 +958,15 @@ fun SettingsSheet(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                     }
-                                    if (rel.changelog.isNotBlank()) {
+                                    val previewLines = UpdateChecker.formatChangelogLines(rel.changelog)
+                                    if (previewLines.isNotEmpty()) {
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            text = rel.changelog,
+                                            text = previewLines.joinToString("\n"),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f),
-                                            maxLines = 6
+                                            maxLines = 6,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Spacer(Modifier.height(12.dp))
@@ -826,7 +991,11 @@ fun SettingsSheet(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Download & Install")
+                                            Text(
+                                                text = "Download & Install",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         FilledTonalButton(
                                             onClick = { openExternalUrl(rel.htmlUrl) },
@@ -970,132 +1139,139 @@ fun SettingsSheet(
                             }
                         }
                     }
-                }
-            }
 
-            Spacer(Modifier.height(20.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            Spacer(Modifier.height(18.dp))
+                    // Last 5 versions changelog
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    Spacer(Modifier.height(12.dp))
 
-            // ---- 5. Appearance Section ----
-            Text(
-                text = "Appearance",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                ThemeMode.entries.forEach { mode ->
-                    val checked = settings.themeMode == mode
-                    val icon = when (mode) {
-                        ThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
-                        ThemeMode.LIGHT -> Icons.Rounded.LightMode
-                        ThemeMode.DARK -> Icons.Rounded.DarkMode
-                    }
-                    ToggleButton(
-                        checked = checked,
-                        onCheckedChange = { if (it) onSelectMode(mode) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(mode.label, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Spacer(Modifier.height(14.dp))
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Android Dynamic Color",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Match your system wallpaper palette",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = settings.useDynamicColor,
-                            onCheckedChange = onToggleDynamicColor
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            Text(
-                text = "Color seed",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(10.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ColorSeed.entries.forEach { seed ->
-                    val selected = !settings.useDynamicColor && settings.colorSeed == seed
-                    Surface(
-                        onClick = { onSelectSeed(seed) },
-                        shape = RoundedCornerShape(22.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        },
-                        border = BorderStroke(
-                            width = if (selected) 2.dp else 1.dp,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            }
-                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
-                                SwatchDot(Color(seed.previewPrimaryHex))
-                                SwatchDot(Color(seed.previewSecondaryHex))
-                                SwatchDot(Color(seed.previewTertiaryHex))
-                            }
-                            Spacer(Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = seed.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = seed.subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
+                        Text(
+                            text = "Changelog (last 5 versions)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isLoadingRecentReleases) {
+                            LoadingIndicator(modifier = Modifier.size(22.dp))
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    if (recentReleases.isEmpty()) {
+                        Text(
+                            text = if (isLoadingRecentReleases) {
+                                "Loading recent release notes…"
+                            } else {
+                                "Tap Check to load changelog history from GitHub."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            recentReleases.take(5).forEachIndexed { index, release ->
+                                val isCurrent = release.versionName.equals(BuildConfig.VERSION_NAME, ignoreCase = true)
+                                val formattedDate = UpdateChecker.formatReleaseDate(release.publishedAt)
+                                val lines = UpdateChecker.formatChangelogLines(release.changelog)
+
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (index == 0) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = release.tagName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (index == 0) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                            if (isCurrent) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = "Installed",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            if (formattedDate.isNotBlank()) {
+                                                Text(
+                                                    text = formattedDate,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { openExternalUrl(release.htmlUrl) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                    contentDescription = "Open ${release.tagName} on GitHub",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+
+                                        if (lines.isNotEmpty()) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                lines.forEach { line ->
+                                                    Text(
+                                                        text = line,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "No release notes provided.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
