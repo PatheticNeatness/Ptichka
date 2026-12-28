@@ -792,4 +792,73 @@ class XGraphQlParserTest {
         assertEquals(23, parsed[0].likeCount)
         assertEquals(7, parsed[2].likeCount)
     }
+
+    @Test
+    fun parsesFlattened2026TweetWithoutLegacyWrapper() {
+        val flattenedJson = """
+            {
+              "data": {
+                "threaded_conversation_with_injections_v2": {
+                  "instructions": [
+                    {
+                      "type": "TimelineAddEntries",
+                      "entries": [
+                        {
+                          "entryId": "conversationthread-1",
+                          "content": {
+                            "__typename": "TimelineTimelineModule",
+                            "items": [
+                              {
+                                "item": {
+                                  "itemContent": {
+                                    "tweetResult": {
+                                      "result": {
+                                        "__typename": "Tweet",
+                                        "rest_id": "5550001",
+                                        "full_text": "Flattened reply without legacy block!",
+                                        "in_reply_to_status_id_str": "2137431855029010824",
+                                        "core": {
+                                          "user_results": {
+                                            "result": {
+                                              "core": {
+                                                "name": "Flat User",
+                                                "screen_name": "flatuser"
+                                              }
+                                            }
+                                          }
+                                        },
+                                        "metrics": {
+                                          "like_count": 44,
+                                          "reply_count": 6,
+                                          "repost_count": 3,
+                                          "quote_count": 1
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = XGraphQlParser.parseTweetsFromGraphQl(flattenedJson, primaryEntryOnlyForModules = false)
+        assertEquals(1, parsed.size)
+        val t = parsed.first()
+        assertEquals("5550001", t.id)
+        assertEquals("flatuser", t.author.handle)
+        assertEquals("Flattened reply without legacy block!", t.text)
+        assertEquals(44, t.likeCount)
+        assertEquals(6, t.replyCount)
+        assertEquals(3, t.retweetCount)
+        assertEquals(1, t.quoteCount)
+        assertEquals("2137431855029010824", t.inReplyToTweetId)
+    }
 }

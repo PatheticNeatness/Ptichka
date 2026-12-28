@@ -1,5 +1,13 @@
 package com.ptichka.client.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -23,7 +32,6 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
@@ -39,8 +47,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.MediaItem
@@ -51,6 +65,7 @@ import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -63,6 +78,9 @@ fun TweetDetailScreen(
     targetLanguageCode: String,
     isLoading: Boolean,
     statusMessage: String = "",
+    chromeVisible: Boolean = true,
+    autoHideBars: Boolean = true,
+    onChromeVisibilityChanged: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onAuthorClick: (TweetAuthor) -> Unit,
@@ -77,11 +95,41 @@ fun TweetDetailScreen(
     onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
     onOpenReplyDetail: (Tweet) -> Unit,
-    onOpenInXWeb: (Tweet) -> Unit = {},
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(listState.isScrollInProgress, autoHideBars) {
+        if (!autoHideBars) {
+            onChromeVisibilityChanged(true)
+            return@LaunchedEffect
+        }
+        if (listState.isScrollInProgress) {
+            onChromeVisibilityChanged(false)
+        } else {
+            delay(75L)
+            onChromeVisibilityChanged(true)
+        }
+    }
+
+    val hideOnDragConnection = remember(autoHideBars) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!autoHideBars) return Offset.Zero
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y < -6f || (available.y > 6f && listState.firstVisibleItemIndex > 0)) {
+                        onChromeVisibilityChanged(false)
+                    } else if (available.y > 4f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 24) {
+                        onChromeVisibilityChanged(true)
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -110,48 +158,20 @@ fun TweetDetailScreen(
                 }
             )
         },
-        bottomBar = {
-            Surface(
-                tonalElevation = 4.dp,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { onReplyClick(focalTweet) },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Reply")
-                    }
-                    Button(
-                        onClick = { onQuoteClick(focalTweet) },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.FormatQuote, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Quote")
-                    }
-                }
-            }
-        },
         modifier = modifier.fillMaxSize()
     ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(hideOnDragConnection)
+        ) {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(
                 start = 14.dp,
                 end = 14.dp,
                 top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 18.dp
+                bottom = innerPadding.calculateBottomPadding() + 104.dp
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp),
             modifier = Modifier.fillMaxSize()
@@ -334,23 +354,13 @@ fun TweetDetailScreen(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = onLoadMoreReplies,
-                                shape = RoundedCornerShape(18.dp)
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Fetch replies")
-                            }
-                            FilledTonalButton(
-                                onClick = { onOpenInXWeb(focalTweet) },
-                                shape = RoundedCornerShape(18.dp)
-                            ) {
-                                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("X Web")
-                            }
+                        FilledTonalButton(
+                            onClick = onLoadMoreReplies,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Fetch replies")
                         }
                     }
                 }
@@ -395,6 +405,59 @@ fun TweetDetailScreen(
                     }
                 }
             }
+        }
+
+        // Floating Reply & Quote pill dock — disappears smoothly together with scrolling
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessHigh
+                )
+            ) { it } + fadeIn(tween(130)),
+            exit = slideOutVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) { it } + fadeOut(tween(130)),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 84.dp, bottom = 14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { onReplyClick(focalTweet) },
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reply")
+                    }
+                    Button(
+                        onClick = { onQuoteClick(focalTweet) },
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.FormatQuote, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Quote")
+                    }
+                }
+            }
+        }
         }
     }
 }

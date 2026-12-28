@@ -204,14 +204,14 @@ data class AppSettings(
     val hidePromotedPosts: Boolean = true,
     val hideInlineRepliesInFeed: Boolean = true,
     val autoHideBarsOnScroll: Boolean = true,
-    val startVideosMuted: Boolean = false
+    val startVideosMuted: Boolean = false,
+    val openXWebInExternalBrowser: Boolean = false
 )
 
 enum class AppTab {
     HOME,
     SEARCH,
-    MY_PAGE,
-    WEB_BACKEND
+    MY_PAGE
 }
 
 enum class ProfileSection(val key: String, val label: String) {

@@ -37,7 +37,8 @@ class ThemePreferences(context: Context) {
             hidePromotedPosts = prefs.getBoolean(KEY_HIDE_PROMOTED, true),
             hideInlineRepliesInFeed = prefs.getBoolean(KEY_HIDE_INLINE_REPLIES, true),
             autoHideBarsOnScroll = prefs.getBoolean(KEY_AUTO_HIDE_BARS, true),
-            startVideosMuted = prefs.getBoolean(KEY_START_VIDEOS_MUTED, false)
+            startVideosMuted = prefs.getBoolean(KEY_START_VIDEOS_MUTED, false),
+            openXWebInExternalBrowser = prefs.getBoolean(KEY_OPEN_X_WEB_EXTERNAL, false)
         )
     }
 
@@ -47,6 +48,7 @@ class ThemePreferences(context: Context) {
             .putBoolean(KEY_HIDE_INLINE_REPLIES, settings.hideInlineRepliesInFeed)
             .putBoolean(KEY_AUTO_HIDE_BARS, settings.autoHideBarsOnScroll)
             .putBoolean(KEY_START_VIDEOS_MUTED, settings.startVideosMuted)
+            .putBoolean(KEY_OPEN_X_WEB_EXTERNAL, settings.openXWebInExternalBrowser)
             .apply()
     }
 
@@ -92,6 +94,7 @@ class ThemePreferences(context: Context) {
         const val KEY_HIDE_INLINE_REPLIES = "hide_inline_replies"
         const val KEY_AUTO_HIDE_BARS = "auto_hide_bars"
         const val KEY_START_VIDEOS_MUTED = "start_videos_muted"
+        const val KEY_OPEN_X_WEB_EXTERNAL = "open_x_web_external"
         const val KEY_TRANS_ENGINE = "trans_engine"
         const val KEY_TRANS_TARGET_LANG = "trans_target_lang"
         const val KEY_TRANS_AUTO = "trans_auto"

@@ -257,7 +257,8 @@ object XGraphQlParser {
                     return
                 }
 
-                val tweetResults = element["tweet_results"] as? JsonObject
+                val tweetResults = (element["tweet_results"] as? JsonObject)
+                    ?: (element["tweetResult"] as? JsonObject)
                 if (tweetResults != null) {
                     val result = tweetResults["result"] as? JsonObject
                     if (result != null) {
@@ -268,6 +269,17 @@ object XGraphQlParser {
                         }
                     }
                     // Do not recurse into quoted/retweeted child tweet_results as top-level feed items
+                    return
+                }
+                val tn = element.str("__typename")
+                if ((tn == "Tweet" || tn == "TweetWithVisibilityResults") &&
+                    (element.containsKey("rest_id") || element.containsKey("tweet"))
+                ) {
+                    parseTweetResult(element, nowMs)?.let { tweet ->
+                        if (!out.containsKey(tweet.id)) {
+                            out[tweet.id] = tweet
+                        }
+                    }
                     return
                 }
                 for ((key, value) in element) {
@@ -313,10 +325,11 @@ object XGraphQlParser {
 
     private fun parseTweetResult(rawResult: JsonObject, nowMs: Long): Tweet? {
         val tweetObj = unwrapTweetObject(rawResult) ?: return null
-        val legacy = tweetObj["legacy"] as? JsonObject ?: return null
+        val legacy = tweetObj["legacy"] as? JsonObject ?: tweetObj
 
         // Handle Retweet wrapper: show original tweet with repostedBy banner
-        val retweetedResult = (legacy["retweeted_status_result"] as? JsonObject)
+        val retweetedResult = ((legacy["retweeted_status_result"] as? JsonObject)
+            ?: (tweetObj["retweeted_status_result"] as? JsonObject))
             ?.get("result") as? JsonObject
         if (retweetedResult != null) {
             val reposter = extractAuthor(tweetObj)
@@ -329,7 +342,7 @@ object XGraphQlParser {
             }
         }
 
-        val id = tweetObj.str("rest_id") ?: legacy.str("id_str") ?: return null
+        val id = tweetObj.str("rest_id") ?: legacy.str("id_str") ?: tweetObj.str("id_str") ?: return null
         val author = extractAuthor(tweetObj)
 
         val noteText = tweetObj.obj("note_tweet")
@@ -337,7 +350,11 @@ object XGraphQlParser {
             ?.obj("result")
             ?.str("text")
 
-        val rawFullText = noteText ?: legacy.str("full_text").orEmpty()
+        val rawFullText = noteText
+            ?: legacy.str("full_text")
+            ?: tweetObj.str("full_text")
+            ?: tweetObj.str("text")
+            ?: ""
         val nativeMedia = extractMedia(legacy) + extractArticleCoverMedia(tweetObj, id)
         val media = nativeMedia.ifEmpty { extractCardMedia(tweetObj, id) }
         val quotedTweet = extractQuotedTweet(tweetObj, legacy, nowMs)
@@ -362,8 +379,10 @@ object XGraphQlParser {
             return null
         }
 
-        val createdAt = legacy.str("created_at").orEmpty()
+        val createdAt = legacy.str("created_at") ?: tweetObj.str("created_at").orEmpty()
         val viewsCount = tweetObj.obj("views")?.str("count")?.toLongOrNull()
+            ?: tweetObj.obj("views")?.long("count")
+            ?: tweetObj.long("views_count")
 
         return Tweet(
             id = id,
@@ -371,22 +390,40 @@ object XGraphQlParser {
             text = cleanedText,
             createdAt = createdAt,
             relativeTime = formatRelativeTime(createdAt, nowMs),
-            lang = legacy.str("lang").orEmpty(),
-            likeCount = legacy.int("favorite_count") ?: 0,
-            retweetCount = legacy.int("retweet_count") ?: 0,
-            replyCount = legacy.int("reply_count") ?: 0,
-            quoteCount = legacy.int("quote_count") ?: 0,
+            lang = legacy.str("lang") ?: tweetObj.str("lang").orEmpty(),
+            likeCount = extractMetric(tweetObj, legacy, "favorite_count", "favorites_count", "like_count"),
+            retweetCount = extractMetric(tweetObj, legacy, "retweet_count", "retweets_count", "repost_count"),
+            replyCount = extractMetric(tweetObj, legacy, "reply_count", "replies_count"),
+            quoteCount = extractMetric(tweetObj, legacy, "quote_count", "quotes_count"),
             viewCount = viewsCount,
-            isLiked = legacy.bool("favorited") == true,
-            isRetweeted = legacy.bool("retweeted") == true,
-            isBookmarked = legacy.bool("bookmarked") == true,
+            isLiked = legacy.bool("favorited") == true || tweetObj.bool("favorited") == true,
+            isRetweeted = legacy.bool("retweeted") == true || tweetObj.bool("retweeted") == true,
+            isBookmarked = legacy.bool("bookmarked") == true || tweetObj.bool("bookmarked") == true,
             media = media,
             quotedTweet = quotedTweet,
-            replyingTo = legacy.str("in_reply_to_screen_name"),
-            inReplyToTweetId = legacy.str("in_reply_to_status_id_str"),
-            conversationId = legacy.str("conversation_id_str"),
+            replyingTo = legacy.str("in_reply_to_screen_name") ?: tweetObj.str("in_reply_to_screen_name"),
+            inReplyToTweetId = legacy.str("in_reply_to_status_id_str") ?: tweetObj.str("in_reply_to_status_id_str"),
+            conversationId = legacy.str("conversation_id_str") ?: tweetObj.str("conversation_id_str"),
             permalink = "https://x.com/${author.handle}/status/$id"
         )
+    }
+
+    private fun extractMetric(tweetObj: JsonObject, legacy: JsonObject, vararg keys: String): Int {
+        val containers = listOfNotNull(
+            legacy,
+            tweetObj,
+            tweetObj.obj("metrics"),
+            tweetObj.obj("public_metrics"),
+            tweetObj.obj("counts"),
+            tweetObj.obj("legacy_counts")
+        )
+        for (c in containers) {
+            for (k in keys) {
+                val v = c.int(k)
+                if (v != null) return v
+            }
+        }
+        return 0
     }
 
     private fun extractArticleText(tweetObj: JsonObject): String {

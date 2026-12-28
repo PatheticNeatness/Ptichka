@@ -57,6 +57,7 @@ data class PtichkaUiState(
     val backendStatus: BackendStatus = BackendStatus(),
     val currentUserProfile: CurrentUserProfile? = null,
     val isInSignInWebView: Boolean = false,
+    val isInternalWebViewOpen: Boolean = false,
     val selectedAppTab: AppTab = AppTab.HOME,
     val selectedFeedTab: FeedTab = FeedTab.FOR_YOU,
     val homeTweets: List<Tweet> = emptyList(),
@@ -364,6 +365,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 isInSignInWebView = false,
+                isInternalWebViewOpen = false,
                 selectedDetailTweet = null,
                 composerRequest = null,
                 mediaViewer = null,
@@ -372,6 +374,42 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         _snackbarMessages.tryEmit("Signed out of X")
+    }
+
+    fun currentContextXUrl(): String {
+        val state = _uiState.value
+        val detail = state.selectedDetailTweet
+        if (detail != null) {
+            val cleanHandle = detail.author.handle.trim().removePrefix("@").ifBlank { "i" }
+            return "https://x.com/$cleanHandle/status/${detail.id}"
+        }
+        val profile = state.viewedProfile
+        if (profile != null || state.selectedAppTab == AppTab.MY_PAGE) {
+            val handle = (profile?.handle?.takeIf { it.isNotBlank() } ?: effectiveOwnHandle())
+                .trim()
+                .removePrefix("@")
+            if (handle.isNotBlank()) {
+                return when (state.selectedProfileSection) {
+                    ProfileSection.REPLIES -> "https://x.com/$handle/with_replies"
+                    ProfileSection.LIKES -> "https://x.com/$handle/likes"
+                    ProfileSection.MEDIA -> "https://x.com/$handle/media"
+                    ProfileSection.POSTS -> "https://x.com/$handle"
+                }
+            }
+        }
+        if (state.selectedAppTab == AppTab.SEARCH && state.searchQuery.isNotBlank()) {
+            return "https://x.com/search?q=${android.net.Uri.encode(state.searchQuery.trim())}&src=typed_query"
+        }
+        return "https://x.com/home"
+    }
+
+    fun openInternalWebView(url: String = currentContextXUrl()) {
+        backend.openUrlInWebView(url)
+        _uiState.update { it.copy(isInternalWebViewOpen = true) }
+    }
+
+    fun closeInternalWebView() {
+        _uiState.update { it.copy(isInternalWebViewOpen = false) }
     }
 
     // ---- Navigation ----
@@ -523,19 +561,6 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     fun loadMoreReplies() {
         if (_uiState.value.backendStatus.isDemoMode) return
         backend.loadMoreReplies()
-    }
-
-    fun openTweetInWebBackend(tweet: Tweet) {
-        backend.openTweetInWebView(tweet)
-        _uiState.update {
-            it.copy(
-                selectedDetailTweet = null,
-                detailAncestors = emptyList(),
-                detailThreadContinuations = emptyList(),
-                detailReplies = emptyList(),
-                selectedAppTab = AppTab.WEB_BACKEND
-            )
-        }
     }
 
     fun openQuotedTweet(quoted: QuotedTweet) {

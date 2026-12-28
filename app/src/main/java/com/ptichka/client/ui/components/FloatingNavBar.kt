@@ -10,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
@@ -62,12 +61,6 @@ fun ExpressiveFloatingNavBar(
                     icon = Icons.Rounded.Person,
                     contentDescription = "My Page",
                     onClick = { onSelectTab(AppTab.MY_PAGE) }
-                )
-                NavToolbarIcon(
-                    selected = selectedTab == AppTab.WEB_BACKEND,
-                    icon = Icons.Rounded.Public,
-                    contentDescription = "X Web Backend",
-                    onClick = { onSelectTab(AppTab.WEB_BACKEND) }
                 )
             }
         )

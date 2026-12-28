@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,15 +49,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +82,7 @@ import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
 import com.ptichka.client.ui.components.formatTweetText
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -87,6 +95,8 @@ fun UserProfileScreen(
     isLoading: Boolean,
     isOwnProfile: Boolean,
     showBackButton: Boolean = true,
+    autoHideBars: Boolean = true,
+    onChromeVisibilityChanged: (Boolean) -> Unit = {},
     ownHandle: String = "",
     onBack: () -> Unit,
     onSelectSection: (ProfileSection) -> Unit,
@@ -181,14 +191,46 @@ fun UserProfileScreen(
     } else {
         tweets
     }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(listState.isScrollInProgress, autoHideBars) {
+        if (!autoHideBars) {
+            onChromeVisibilityChanged(true)
+            return@LaunchedEffect
+        }
+        if (listState.isScrollInProgress) {
+            onChromeVisibilityChanged(false)
+        } else {
+            delay(75L)
+            onChromeVisibilityChanged(true)
+        }
+    }
+
+    val hideOnDragConnection = remember(autoHideBars) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!autoHideBars) return Offset.Zero
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y < -6f || (available.y > 6f && listState.firstVisibleItemIndex > 0)) {
+                        onChromeVisibilityChanged(false)
+                    } else if (available.y > 4f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 24) {
+                        onChromeVisibilityChanged(true)
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .nestedScroll(hideOnDragConnection)
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(bottom = if (showBackButton) 36.dp else 116.dp),
+            state = listState,
+            contentPadding = PaddingValues(bottom = if (showBackButton) 92.dp else 116.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxSize()

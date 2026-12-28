@@ -38,12 +38,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface BackendEvent {
@@ -104,14 +100,14 @@ class XWebBackend(private val appContext: Context) {
     private val jsGqlHits = AtomicInteger(0)
     private val domScrapeHits = AtomicInteger(0)
 
-    private val graphQlHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
+    @Volatile
+    private var lastNetTrace: String = ""
+
+    @Volatile
+    private var lastDetailTrace: String = ""
+
+    @Volatile
+    private var lastDomDebug: String = ""
 
     private val graphQlOpRegex = Regex("/graphql/[^/?]+/([^/?]+)")
 
@@ -546,6 +542,8 @@ class XWebBackend(private val appContext: Context) {
         activeDetailTweetUrl = statusUrl
         detailUrlFallbackTriggered = false
         detailNetworkRepliesReceived = false
+        lastDetailTrace = ""
+        lastDomDebug = ""
         activeProfileHandle = null
         timelineCursors.remove("TweetDetail")
         _detailTweets.value = listOf(tweet)
@@ -597,14 +595,18 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
-    fun openTweetInWebView(tweet: Tweet) {
-        val url = canonicalStatusUrl(tweet)
+    fun openUrlInWebView(url: String) {
+        if (url.isBlank()) return
         mainHandler.post {
             val wv = getOrCreateWebView()
             if (wv.url.orEmpty() != url) {
                 wv.loadUrl(url)
             }
         }
+    }
+
+    fun openTweetInWebView(tweet: Tweet) {
+        openUrlInWebView(canonicalStatusUrl(tweet))
     }
 
     private fun triggerDetailUrlFallback(tweetId: String, statusUrl: String) {
@@ -650,10 +652,18 @@ class XWebBackend(private val appContext: Context) {
                 scheduleDomScrapes(wv)
             }
             mainHandler.postDelayed({
+                val pathHint = _status.value.currentUrl.removePrefix("https://x.com").take(26)
+                val diagParts = buildList {
+                    add("net=${nativeInterceptHits.get()}${if (lastNetTrace.isNotBlank()) "($lastNetTrace)" else ""}")
+                    add("gql=${jsGqlHits.get()}")
+                    if (lastDetailTrace.isNotBlank()) add("tr=$lastDetailTrace")
+                    add("dom=${domScrapeHits.get()}${if (lastDomDebug.isNotBlank()) "($lastDomDebug)" else ""}")
+                    if (pathHint.isNotBlank()) add("u=$pathHint")
+                }
                 _status.update {
                     it.copy(
                         isLoading = false,
-                        lastSyncMessage = "net=${nativeInterceptHits.get()} gql=${jsGqlHits.get()} dom=${domScrapeHits.get()}"
+                        lastSyncMessage = diagParts.joinToString(" ")
                     )
                 }
             }, 4500L)
@@ -661,15 +671,14 @@ class XWebBackend(private val appContext: Context) {
     }
 
     /**
-     * Native Chromium network-layer interception for X's GET GraphQL calls (especially TweetDetail,
-     * UserTweets, Likes, SearchTimeline, and GET HomeTimeline).
+     * Passive Chromium network-layer observer for X's GraphQL requests.
      *
-     * Runs inside Chromium's network thread, receiving X's own live signed headers (including
-     * x-client-transaction-id, authorization, x-csrf-token) and bypassing JS hook races,
-     * Service Worker isolation, and Android Binder payload limits!
+     * IMPORTANT: Always returns null so Chromium executes every GraphQL call with its own
+     * genuine BoringSSL TLS stack, cookies, CORS, and x-client-transaction-id header (never
+     * replacing the response with a separate OkHttp call that X/Cloudflare can reject or strip).
+     * Actual response bodies are captured by document-start fetch/XHR/Response hooks and DOM.
      */
     private fun interceptGraphQlGetRequest(request: WebResourceRequest): WebResourceResponse? {
-        if (!request.method.equals("GET", ignoreCase = true)) return null
         val url = request.url?.toString() ?: return null
         val host = request.url.host.orEmpty().lowercase()
         if (!host.endsWith("x.com") && !host.endsWith("twitter.com")) return null
@@ -681,90 +690,40 @@ class XWebBackend(private val appContext: Context) {
             opName.contains("HomeTimeline", ignoreCase = true) ||
             opName.contains("HomeLatest", ignoreCase = true) ||
             opName.contains("Conversation", ignoreCase = true)
-        if (!isTrackedOp) return null
-
-        return try {
-            val reqBuilder = Request.Builder().url(url).get()
-            var originHeader: String? = null
-            for ((k, v) in request.requestHeaders) {
-                if (k.equals("Accept-Encoding", ignoreCase = true)) continue
-                if (k.equals("Origin", ignoreCase = true)) originHeader = v
-                reqBuilder.header(k, v)
+        if (isTrackedOp) {
+            nativeInterceptHits.incrementAndGet()
+            val isDetailOp = opName.contains("TweetDetail", ignoreCase = true) ||
+                opName.contains("Conversation", ignoreCase = true)
+            if (isDetailOp || !lastNetTrace.startsWith("TweetDetail")) {
+                lastNetTrace = "${opName.take(11)}:${request.method}"
             }
-            val cookies = CookieManager.getInstance().getCookie(url)
-                ?.takeIf { it.isNotBlank() }
-                ?: CookieManager.getInstance().getCookie("https://x.com")
-            if (!cookies.isNullOrBlank()) {
-                reqBuilder.header("Cookie", cookies)
-            }
-
-            graphQlHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    // Fall back to Chromium's own TLS/network stack on non-2xx so WebView never breaks!
-                    return null
-                }
-                val bytes = resp.body?.bytes() ?: return null
-                if (bytes.isEmpty()) return null
-                val bodyText = bytes.toString(Charsets.UTF_8)
-                if (bodyText.contains("tweet_results") || bodyText.contains("globalObjects")) {
-                    nativeInterceptHits.incrementAndGet()
-                    processGraphQlPayload(opName, bodyText, fromNativeNet = true)
-                }
-
-                val responseHeaders = LinkedHashMap<String, String>()
-                for (i in 0 until resp.headers.size) {
-                    val name = resp.headers.name(i)
-                    if (name.equals("Content-Encoding", ignoreCase = true) ||
-                        name.equals("Content-Length", ignoreCase = true) ||
-                        name.equals("Transfer-Encoding", ignoreCase = true)
-                    ) continue
-                    responseHeaders[name] = resp.headers.value(i)
-                }
-                if (!originHeader.isNullOrBlank()) {
-                    responseHeaders["Access-Control-Allow-Origin"] = originHeader
-                    responseHeaders["Access-Control-Allow-Credentials"] = "true"
-                } else if (!host.equals("x.com", ignoreCase = true)) {
-                    responseHeaders["Access-Control-Allow-Origin"] = "https://x.com"
-                    responseHeaders["Access-Control-Allow-Credentials"] = "true"
-                }
-
-                val mimeType = resp.header("Content-Type")
-                    ?.substringBefore(";")
-                    ?.trim()
-                    ?.ifBlank { "application/json" }
-                    ?: "application/json"
-
-                WebResourceResponse(
-                    mimeType,
-                    "utf-8",
-                    resp.code,
-                    resp.message.ifBlank { "OK" },
-                    responseHeaders,
-                    ByteArrayInputStream(bytes)
-                )
-            }
-        } catch (_: Throwable) {
-            // Never break WebView loading if native proxy hits any network/TLS error
-            null
         }
+        return null
     }
 
     private fun processGraphQlPayload(opName: String, body: String, fromNativeNet: Boolean = false) {
         scope.launch {
             val lower = opName.lowercase()
             val curUrl = _status.value.currentUrl
-            val isDetail = lower.contains("tweetdetail") ||
-                lower.contains("conversation") ||
-                lower.contains("tweetresultbyrestid") ||
-                activeDetailTweetId != null && (fromNativeNet && lower.contains("tweetdetail")) ||
-                (!fromNativeNet && (activeDetailTweetId != null || curUrl.contains("/status/")))
-            val isSearch = !isDetail && (lower.contains("search") || curUrl.contains("/search"))
-            val isUserProfile = !isDetail && !isSearch && (
-                lower.contains("usertweets") ||
+            val isExplicitHome = lower.contains("hometimeline") ||
+                lower.contains("homelatest") ||
+                lower.contains("following")
+            val isExplicitSearch = lower.contains("search")
+            val isExplicitProfile = lower.contains("usertweets") ||
                 lower.contains("usermedia") ||
-                lower.contains("likes") ||
-                activeProfileHandle != null
-            )
+                lower.contains("likes")
+            val isDetail = !isExplicitHome && !isExplicitSearch && !isExplicitProfile && (
+                lower.contains("tweetdetail") ||
+                    lower.contains("conversation") ||
+                    lower.contains("tweetresultbyrestid") ||
+                    activeDetailTweetId != null ||
+                    curUrl.contains("/status/")
+                )
+            val isSearch = !isDetail && (isExplicitSearch || curUrl.contains("/search"))
+            val isUserProfile = !isDetail && !isSearch && (
+                isExplicitProfile ||
+                    activeProfileHandle != null
+                )
             val isHomeTimeline = !isSearch && !isDetail && !isUserProfile
 
             val parsed = XGraphQlParser.parseTweetsFromGraphQl(
@@ -1255,6 +1214,27 @@ class XWebBackend(private val appContext: Context) {
         }
 
         @JavascriptInterface
+        fun onDetailTrace(trace: String) {
+            if (trace.isNotBlank()) {
+                val isHighPriority = trace.contains("TweetDetail", ignoreCase = true) ||
+                    trace.contains(":thr") ||
+                    trace.contains(":HTTP")
+                val existingHighPriority = lastDetailTrace.contains("TweetDetail", ignoreCase = true) ||
+                    lastDetailTrace.contains(":thr")
+                if (isHighPriority || !existingHighPriority) {
+                    lastDetailTrace = trace.take(40)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onDomDebug(info: String) {
+            if (info.isNotBlank()) {
+                lastDomDebug = info.take(30)
+            }
+        }
+
+        @JavascriptInterface
         fun onGraphQlPayload(opName: String, body: String) {
             jsGqlHits.incrementAndGet()
             processGraphQlPayload(opName, body, fromNativeNet = false)
@@ -1267,23 +1247,25 @@ class XWebBackend(private val appContext: Context) {
                 val parsed = XGraphQlParser.parseDomFallbackTweets(jsonArrayString)
                 if (parsed.isEmpty()) return@launch
                 val url = _status.value.currentUrl
+                val detailId = activeDetailTweetId
+                val matchesActiveDetail = detailId != null && (
+                    url.contains("/status/") || parsed.any { it.id == detailId }
+                )
                 when {
-                    url.contains("/search") -> {
+                    url.contains("/search") && !matchesActiveDetail -> {
                         _searchTweets.update { existing -> mergeDomFallback(existing, parsed) }
                         _status.update {
                             it.copy(isLoading = false, lastSyncMessage = "Loaded ${_searchTweets.value.size} search posts")
                         }
                     }
-                    url.contains("/status/") -> {
-                        if (activeDetailTweetId != null) {
-                            if (parsed.size > 1) detailNetworkRepliesReceived = true
-                            _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
-                            _status.update {
-                                it.copy(
-                                    isLoading = false,
-                                    lastSyncMessage = "Loaded ${_detailTweets.value.size} posts in thread"
-                                )
-                            }
+                    matchesActiveDetail -> {
+                        if (parsed.size > 1) detailNetworkRepliesReceived = true
+                        _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        _status.update {
+                            it.copy(
+                                isLoading = false,
+                                lastSyncMessage = "Loaded ${_detailTweets.value.size} posts in thread"
+                            )
                         }
                     }
                     activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true) -> {

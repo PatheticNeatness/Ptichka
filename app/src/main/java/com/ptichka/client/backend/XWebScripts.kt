@@ -312,13 +312,24 @@ object XWebScripts {
                             return;
                         }
 
-                        if (node.tweet_results && node.tweet_results.result) {
-                            var r = node.tweet_results.result;
+                        var trObj = node.tweet_results || node.tweetResult;
+                        if (trObj && trObj.result) {
+                            var r = trObj.result;
                             var tw = (r.__typename === 'TweetWithVisibilityResults' && r.tweet) ? r.tweet : r;
-                            var tid = (tw && (tw.rest_id || (tw.legacy && tw.legacy.id_str))) || '';
+                            var tid = (tw && (tw.rest_id || (tw.legacy && tw.legacy.id_str) || tw.id_str)) || '';
                             if (tid && !seen[tid]) {
                                 seen[tid] = true;
                                 items.push({ tweet_results: { result: slimTweetNode(r) } });
+                            }
+                            return;
+                        }
+                        if ((node.__typename === 'Tweet' || node.__typename === 'TweetWithVisibilityResults') &&
+                            (node.rest_id || node.tweet)) {
+                            var tw2 = (node.__typename === 'TweetWithVisibilityResults' && node.tweet) ? node.tweet : node;
+                            var tid2 = (tw2 && (tw2.rest_id || (tw2.legacy && tw2.legacy.id_str) || tw2.id_str)) || '';
+                            if (tid2 && !seen[tid2]) {
+                                seen[tid2] = true;
+                                items.push({ tweet_results: { result: slimTweetNode(node) } });
                             }
                             return;
                         }
@@ -384,20 +395,28 @@ object XWebScripts {
                     onStatusPage = String(window.location ? window.location.pathname : '').indexOf('/status/') !== -1;
                 } catch (e) {}
 
-                var hasThreadPayload = bodyText.indexOf('"threaded_conversation_with_injections') !== -1;
+                var hasThreadPayload = bodyText.indexOf('"threaded_conversation_with_injections') !== -1 ||
+                    bodyText.indexOf('"conversationthread-') !== -1;
                 var hasHomePayload = bodyText.indexOf('"home_timeline_urt"') !== -1;
+                var hasAnyTweetData = bodyText.indexOf('"tweet_results"') !== -1 ||
+                    bodyText.indexOf('"tweetResult"') !== -1 ||
+                    bodyText.indexOf('"rest_id"') !== -1;
 
-                if ((isFeedOrThreadOrProfileOp || onStatusPage || hasThreadPayload || hasHomePayload) && bodyText.indexOf('"tweet_results"') !== -1) {
+                if (onStatusPage || opLower.indexOf('tweetdetail') !== -1 || opLower.indexOf('conversation') !== -1) {
+                    notifyBridge('onDetailTrace', (opName || 'op') + ':' + bodyText.length + (hasThreadPayload ? ':thr' : '') + (hasAnyTweetData ? ':tw' : ':no'));
+                }
+
+                if ((isFeedOrThreadOrProfileOp || onStatusPage || hasThreadPayload || hasHomePayload) && hasAnyTweetData) {
                     var forwardOp = hasThreadPayload ? 'TweetDetail' : (opName || (onStatusPage ? 'TweetDetail' : 'Timeline'));
-                    // Always compact & stream in slim 5-entry chunks when > 45 KB so Android Binder never drops a chunk
+                    // Always compact & stream in slim 3-entry chunks when > 45 KB so Android Binder never drops a chunk
                     if (bodyText.length > 45000) {
                         var compacted = compactGraphQlPayload(bodyText, forwardOp);
                         if (compacted) {
                             try {
                                 var obj = JSON.parse(compacted);
                                 var list = obj.entries || [];
-                                for (var idx = 0; idx < list.length; idx += 5) {
-                                    var sliceObj = { entries: list.slice(idx, idx + 5) };
+                                for (var idx = 0; idx < list.length; idx += 3) {
+                                    var sliceObj = { entries: list.slice(idx, idx + 3) };
                                     if (idx === 0 && obj.clearCache) {
                                         sliceObj.type = 'TimelineClearCache';
                                     }
@@ -456,6 +475,9 @@ object XWebScripts {
                                     resp.clone().text().then(function(bodyText) {
                                         maybeForwardPayload(info.opName, bodyText);
                                     }).catch(function() {});
+                                } else if (resp && (info.opName.toLowerCase().indexOf('tweetdetail') !== -1 ||
+                                    String(window.location ? window.location.pathname : '').indexOf('/status/') !== -1)) {
+                                    notifyBridge('onDetailTrace', 'fetch:' + info.opName + ':HTTP' + resp.status);
                                 }
                             } catch (e) {}
                         }).catch(function() {});
@@ -508,6 +530,7 @@ object XWebScripts {
             var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
 
             XMLHttpRequest.prototype.open = function(method, url) {
+                this.__ptichkaHandled = false;
                 this.__ptichkaMethod = String(method || 'GET').toUpperCase();
                 this.__ptichkaUrl = String(url || '');
                 var info = inspectGraphQlUrl(this.__ptichkaUrl);
@@ -536,7 +559,13 @@ object XWebScripts {
                         if (xhr.readyState !== 4) return;
                         xhr.__ptichkaHandled = true;
                         try {
-                            if (xhr.status < 200 || xhr.status >= 300) return;
+                            if (xhr.status < 200 || xhr.status >= 300) {
+                                if (info.opName.toLowerCase().indexOf('tweetdetail') !== -1 ||
+                                    String(window.location ? window.location.pathname : '').indexOf('/status/') !== -1) {
+                                    notifyBridge('onDetailTrace', 'xhr:' + info.opName + ':HTTP' + xhr.status);
+                                }
+                                return;
+                            }
                             var rt = xhr.responseType || '';
                             if (rt === '' || rt === 'text') {
                                 maybeForwardPayload(info.opName, xhr.responseText);
@@ -642,26 +671,45 @@ object XWebScripts {
             // 5. Continuous throttled DOM scraper (guarantees feed populates even if SW cached API)
             window.__ptichkaScrapeNow = function() {
                 try {
-                    var articles = document.querySelectorAll('article[data-testid="tweet"]');
-                    if (!articles || articles.length === 0) return 0;
+                    var articles = document.querySelectorAll('article[data-testid="tweet"], [data-testid="cellInnerDiv"] article, article[role="article"]');
+                    if (!articles || articles.length === 0) {
+                        var docTitle = String(document.title || '').replace(/\s+/g, ' ').trim().substring(0, 18);
+                        notifyBridge('onDomDebug', 'arts=0' + (docTitle ? ',t=' + docTitle : ''));
+                        return 0;
+                    }
 
                     var results = [];
                     var seen = {};
                     for (var i = 0; i < articles.length; i++) {
                         var art = articles[i];
+                        var userNameEl = art.querySelector('[data-testid="User-Name"]');
+
+                        // Find ONLY a real nested Quoted Tweet card (never the main tweet's own clickable wrapper)
+                        var quoteBox = null;
+                        var roleLinks = art.querySelectorAll('div[role="link"][tabindex="0"]');
+                        for (var rl = 0; rl < roleLinks.length; rl++) {
+                            var candBox = roleLinks[rl];
+                            if (userNameEl && candBox.contains(userNameEl)) continue;
+                            if (candBox.querySelector('[data-testid="User-Name"]') ||
+                                candBox.querySelector('[data-testid="Tweet-User-Avatar"]')) {
+                                quoteBox = candBox;
+                                break;
+                            }
+                        }
+
                         // Prefer the tweet's OWN timestamp status link so replies quoting another post
                         // never accidentally match the quoted post's status ID.
                         var timeEl = art.querySelector('time');
                         var statusLink = timeEl ? timeEl.closest('a[href*="/status/"]') : null;
                         var idMatch = null;
-                        if (statusLink) {
+                        if (statusLink && !(quoteBox && quoteBox.contains(statusLink))) {
                             var h0 = statusLink.getAttribute('href') || '';
                             idMatch = h0.match(/\/([^\/]+)\/status\/(\d+)/);
                         }
                         if (!idMatch) {
                             var statusLinks = art.querySelectorAll('a[href*="/status/"]');
                             for (var sl = 0; sl < statusLinks.length; sl++) {
-                                if (statusLinks[sl].closest('div[role="link"][tabindex="0"]')) continue;
+                                if (quoteBox && quoteBox.contains(statusLinks[sl])) continue;
                                 var h = statusLinks[sl].getAttribute('href') || '';
                                 var m = h.match(/\/([^\/]+)\/status\/(\d+)/);
                                 if (m) {
@@ -678,8 +726,6 @@ object XWebScripts {
                         if (seen[id]) continue;
                         seen[id] = true;
 
-                        var quoteBox = art.querySelector('div[role="link"][tabindex="0"]');
-                        var userNameEl = art.querySelector('[data-testid="User-Name"]');
                         var name = handle;
                         if (userNameEl) {
                             var spans = userNameEl.querySelectorAll('span');
@@ -1032,9 +1078,12 @@ object XWebScripts {
                     if (results.length > 0) {
                         var activeTab = window.__ptichkaDetectActiveTab ? window.__ptichkaDetectActiveTab() : 'unknown';
                         notifyBridge('onDomTweets', activeTab, JSON.stringify(results));
+                    } else {
+                        notifyBridge('onDomDebug', 'arts=' + articles.length + ',res=0');
                     }
                     return results.length;
                 } catch (e) {
+                    notifyBridge('onDomDebug', 'err=' + String(e).substring(0, 60));
                     return 0;
                 }
             };

@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -104,7 +103,6 @@ fun FeedScreen(
     onOpenSettingsSheet: () -> Unit,
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
-    onOpenWebBackend: () -> Unit,
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -207,7 +205,6 @@ fun FeedScreen(
                     currentUrl = backendStatus.currentUrl,
                     capturedOps = backendStatus.capturedGraphQlOps,
                     onRefresh = onRefresh,
-                    onOpenWebBackend = onOpenWebBackend,
                     modifier = Modifier.padding(top = statusBarTop + 112.dp)
                 )
             } else {
@@ -396,7 +393,6 @@ private fun EmptyOrSyncingFeedState(
     currentUrl: String,
     capturedOps: Int,
     onRefresh: () -> Unit,
-    onOpenWebBackend: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -435,23 +431,13 @@ private fun EmptyOrSyncingFeedState(
                     maxLines = 1
                 )
                 Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
-                        onClick = onRefresh,
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Retry Sync")
-                    }
-                    FilledTonalButton(
-                        onClick = onOpenWebBackend,
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open X Web")
-                    }
+                FilledTonalButton(
+                    onClick = onRefresh,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retry Sync")
                 }
             }
         }

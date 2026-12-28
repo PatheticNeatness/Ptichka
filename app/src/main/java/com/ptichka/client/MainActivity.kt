@@ -1,6 +1,9 @@
 package com.ptichka.client
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -20,10 +23,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,7 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
@@ -68,10 +81,17 @@ private fun PtichkaRoot(
     viewModel: PtichkaViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var chromeVisible by remember { mutableStateOf(true) }
 
-    LaunchedEffect(state.selectedAppTab, state.selectedDetailTweet, state.isInSignInWebView) {
+    LaunchedEffect(
+        state.selectedAppTab,
+        state.selectedDetailTweet,
+        state.viewedProfile,
+        state.isInSignInWebView,
+        state.isInternalWebViewOpen
+    ) {
         chromeVisible = true
     }
 
@@ -83,12 +103,12 @@ private fun PtichkaRoot(
 
     val isAuthenticatedOrDemo = state.backendStatus.isSignedIn || state.backendStatus.isDemoMode
     val isViewingExternalProfile = state.viewedProfile != null && state.selectedAppTab != AppTab.MY_PAGE
-    val showWebViewFullScreen = state.isInSignInWebView ||
-        (isAuthenticatedOrDemo && state.selectedAppTab == AppTab.WEB_BACKEND && state.selectedDetailTweet == null && !isViewingExternalProfile)
+    val showWebViewFullScreen = state.isInSignInWebView || state.isInternalWebViewOpen
 
     BackHandler(
         enabled = state.mediaViewer != null ||
             state.composerRequest != null ||
+            state.isInternalWebViewOpen ||
             state.selectedDetailTweet != null ||
             isViewingExternalProfile ||
             state.isInSignInWebView ||
@@ -97,16 +117,16 @@ private fun PtichkaRoot(
         when {
             state.mediaViewer != null -> viewModel.closeMediaViewer()
             state.composerRequest != null -> viewModel.closeComposer()
+            state.isInternalWebViewOpen -> {
+                if (!viewModel.backend.goBackInWebView()) {
+                    viewModel.closeInternalWebView()
+                }
+            }
             state.selectedDetailTweet != null -> viewModel.closeTweetDetail()
             isViewingExternalProfile -> viewModel.closeUserProfile()
             state.isInSignInWebView -> {
                 if (!viewModel.backend.goBackInWebView()) {
                     viewModel.cancelSignIn()
-                }
-            }
-            state.selectedAppTab == AppTab.WEB_BACKEND -> {
-                if (!viewModel.backend.goBackInWebView()) {
-                    viewModel.selectAppTab(AppTab.HOME)
                 }
             }
             state.selectedAppTab != AppTab.HOME -> viewModel.selectAppTab(AppTab.HOME)
@@ -120,16 +140,13 @@ private fun PtichkaRoot(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // 1. Single Persistent X.com WebView Host
-            // ALWAYS kept at full viewport size (fillMaxSize) so X's React virtualized timeline
-            // renders real tweets and triggers HomeTimeline GraphQL requests.
-            // When not in Sign-In or Web Backend tab, sits cleanly behind the opaque Compose UI
-            // at zIndex(0f) with alpha(0f) so it never intercepts touches or shows through.
+            // Kept at full viewport size and full alpha(1f) behind the opaque Compose surface so
+            // Chromium never suspends React virtualizer / IntersectionObserver reply loading.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
-                    .zIndex(if (showWebViewFullScreen) 5f else 0f)
-                    .alpha(if (showWebViewFullScreen) 1f else 0.01f)
+                    .zIndex(if (showWebViewFullScreen) 15f else 0f)
             ) {
                 if (showWebViewFullScreen) {
                     WebBackendHeader(
@@ -138,16 +155,20 @@ private fun PtichkaRoot(
                         onBackClick = {
                             if (!viewModel.backend.goBackInWebView()) {
                                 if (state.isInSignInWebView) viewModel.cancelSignIn()
-                                else viewModel.selectAppTab(AppTab.HOME)
+                                else viewModel.closeInternalWebView()
                             }
                         },
                         onReloadClick = { viewModel.backend.reloadWebView() },
                         onDoneClick = {
-                            if (viewModel.backend.checkAuthCookies()) {
-                                viewModel.cancelSignIn()
-                                viewModel.backend.loadHome(forceReload = false)
+                            if (state.isInSignInWebView) {
+                                if (viewModel.backend.checkAuthCookies()) {
+                                    viewModel.cancelSignIn()
+                                    viewModel.backend.loadHome(forceReload = false)
+                                } else {
+                                    viewModel.cancelSignIn()
+                                }
                             } else {
-                                viewModel.cancelSignIn()
+                                viewModel.closeInternalWebView()
                             }
                         }
                     )
@@ -164,24 +185,28 @@ private fun PtichkaRoot(
                         wv
                     },
                     update = { wv ->
-                        wv.isEnabled = showWebViewFullScreen
                         wv.isFocusable = showWebViewFullScreen
                         wv.isFocusableInTouchMode = showWebViewFullScreen
+                        wv.importantForAccessibility = if (showWebViewFullScreen) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(bottom = if (!state.isInSignInWebView && showWebViewFullScreen) 84.dp else 0.dp)
                 )
             }
 
-            // 2. Native Material 3 Expressive Screens (opaque foreground surface above hidden WebView)
-            Box(
+            // 2. Native Material 3 Expressive Screens (opaque Surface above live WebView blocks touch leak)
+            Surface(
+                color = MaterialTheme.colorScheme.background,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
                     .zIndex(2f)
             ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             if (!isAuthenticatedOrDemo && !state.isInSignInWebView) {
                 SignInScreen(
                     onSignInClick = viewModel::startSignIn,
@@ -202,6 +227,9 @@ private fun PtichkaRoot(
                         targetLanguageCode = state.translationSettings.targetLanguageCode,
                         isLoading = state.backendStatus.isLoading,
                         statusMessage = state.backendStatus.lastSyncMessage,
+                        chromeVisible = chromeVisible,
+                        autoHideBars = state.appSettings.autoHideBarsOnScroll,
+                        onChromeVisibilityChanged = { chromeVisible = it },
                         ownHandle = ownHandle,
                         onBack = viewModel::closeTweetDetail,
                         onLoadMoreReplies = viewModel::loadMoreReplies,
@@ -216,7 +244,6 @@ private fun PtichkaRoot(
                         onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
                         onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
                         onOpenReplyDetail = viewModel::openTweetDetail,
-                        onOpenInXWeb = viewModel::openTweetInWebBackend,
                         onFeedback = viewModel::showMessage
                     )
                 } else if (isViewingExternalProfile && viewedProfile != null) {
@@ -229,6 +256,8 @@ private fun PtichkaRoot(
                         isLoading = state.backendStatus.isLoading,
                         isOwnProfile = ownHandle.isNotBlank() && ownHandle.equals(viewedProfile.handle, ignoreCase = true),
                         showBackButton = true,
+                        autoHideBars = state.appSettings.autoHideBarsOnScroll,
+                        onChromeVisibilityChanged = { chromeVisible = it },
                         ownHandle = ownHandle,
                         onBack = viewModel::closeUserProfile,
                         onSelectSection = viewModel::selectProfileSection,
@@ -277,7 +306,6 @@ private fun PtichkaRoot(
                             onOpenSettingsSheet = { viewModel.setShowSettingsSheet(true) },
                             onSignInClick = viewModel::startSignIn,
                             onSignOutClick = viewModel::signOut,
-                            onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) },
                             onFeedback = viewModel::showMessage
                         )
 
@@ -316,6 +344,8 @@ private fun PtichkaRoot(
                             isLoading = state.backendStatus.isLoading,
                             isOwnProfile = true,
                             showBackButton = false,
+                            autoHideBars = state.appSettings.autoHideBarsOnScroll,
+                            onChromeVisibilityChanged = { chromeVisible = it },
                             ownHandle = ownHandle,
                             onBack = { viewModel.selectAppTab(AppTab.HOME) },
                             onSelectSection = viewModel::selectProfileSection,
@@ -341,23 +371,20 @@ private fun PtichkaRoot(
                             onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
                             onFeedback = viewModel::showMessage
                         )
-
-                        AppTab.WEB_BACKEND -> {
-                            // Rendered by the persistent WebView layer at zIndex(5f)
-                        }
                     }
                 }
+            }
             }
             }
 
             // 3. Expressive Floating Navigation Toolbar (auto-hides on scroll and returns after)
             val showFloatingBar = isAuthenticatedOrDemo &&
-                !state.isInSignInWebView &&
+                !showWebViewFullScreen &&
                 state.selectedDetailTweet == null &&
                 !isViewingExternalProfile &&
                 state.mediaViewer == null
             AnimatedVisibility(
-                visible = showFloatingBar && (chromeVisible || state.selectedAppTab == AppTab.WEB_BACKEND || state.selectedAppTab == AppTab.MY_PAGE),
+                visible = showFloatingBar && chromeVisible,
                 enter = slideInVertically(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -379,6 +406,64 @@ private fun PtichkaRoot(
                     onSelectTab = viewModel::selectAppTab,
                     onComposeClick = { viewModel.openComposer(ComposerRequest.NewPost) }
                 )
+            }
+
+            // 3b. Floating "Open X Web" Button at bottom-right (auto-hides with scrolling)
+            val showOpenXWebFab = isAuthenticatedOrDemo &&
+                !showWebViewFullScreen &&
+                state.mediaViewer == null &&
+                state.composerRequest == null
+            AnimatedVisibility(
+                visible = showOpenXWebFab && chromeVisible,
+                enter = slideInVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessHigh
+                    )
+                ) { it } + fadeIn(tween(130)),
+                exit = slideOutVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) { it } + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(
+                        end = 16.dp,
+                        bottom = if (showFloatingBar) 86.dp else 14.dp
+                    )
+                    .zIndex(12f)
+            ) {
+                val useExternal = state.appSettings.openXWebInExternalBrowser
+                FloatingActionButton(
+                    onClick = {
+                        val targetUrl = viewModel.currentContextXUrl()
+                        if (useExternal) {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }.onFailure {
+                                viewModel.showMessage("Could not open external browser")
+                            }
+                        } else {
+                            viewModel.openInternalWebView(targetUrl)
+                        }
+                    },
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Icon(
+                        imageVector = if (useExternal) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Public,
+                        contentDescription = "Open current page in X Web"
+                    )
+                }
             }
 
             // 4. Fullscreen Media Viewer overlay (Photos + ExoPlayer Video/GIF)
@@ -437,7 +522,6 @@ private fun PtichkaRoot(
                     onOpenOwnProfile = { viewModel.selectAppTab(AppTab.MY_PAGE) },
                     onSignInClick = viewModel::startSignIn,
                     onSignOutClick = viewModel::signOut,
-                    onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) },
                     onClearWebCache = viewModel::clearWebCacheAndResync,
                     onCheckForUpdates = viewModel::checkForUpdates,
                     onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,

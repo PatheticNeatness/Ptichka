@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NewReleases
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Translate
@@ -118,7 +117,6 @@ fun SettingsSheet(
     onOpenOwnProfile: (String) -> Unit,
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
-    onOpenWebBackend: () -> Unit,
     onClearWebCache: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstallUpdate: (AppReleaseInfo) -> Unit,
@@ -409,56 +407,27 @@ fun SettingsSheet(
                             Spacer(Modifier.height(8.dp))
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onSignOutClick()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenWebBackend()
-                                },
-                                shape = RoundedCornerShape(18.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            ) {
-                                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Open X Web",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    onDismiss()
-                                    onSignOutClick()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                ),
-                                shape = RoundedCornerShape(18.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Log out",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Log out",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         Spacer(Modifier.height(8.dp))
@@ -710,6 +679,19 @@ fun SettingsSheet(
                         subtitle = "Open fullscreen videos muted by default",
                         checked = appSettings.startVideosMuted,
                         onCheckedChange = { onUpdateAppSettings(appSettings.copy(startVideosMuted = it)) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    SettingsSwitchRow(
+                        title = "Open X Web in external browser",
+                        subtitle = if (appSettings.openXWebInExternalBrowser) {
+                            "Opens current page in your phone's external browser"
+                        } else {
+                            "Opens current page in Ptichka's internal X web view"
+                        },
+                        checked = appSettings.openXWebInExternalBrowser,
+                        onCheckedChange = {
+                            onUpdateAppSettings(appSettings.copy(openXWebInExternalBrowser = it))
+                        }
                     )
                 }
             }
