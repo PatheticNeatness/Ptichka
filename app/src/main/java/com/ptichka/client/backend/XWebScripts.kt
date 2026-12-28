@@ -307,7 +307,18 @@ object XWebScripts {
                             return;
                         }
                         if (node.promotedMetadata || node.tweetPromotedMetadata) return;
-                        if (typeof node.entryId === 'string' && node.entryId.indexOf('promoted-') === 0) return;
+                        if (typeof node.entryId === 'string') {
+                            var eidLow = node.entryId.toLowerCase();
+                            if (eidLow.indexOf('promoted-') === 0 ||
+                                eidLow.indexOf('who-to-follow') === 0 ||
+                                eidLow.indexOf('relatedtweets') !== -1 ||
+                                eidLow.indexOf('discover') !== -1 ||
+                                eidLow.indexOf('moretweets') !== -1 ||
+                                eidLow.indexOf('recommended') !== -1 ||
+                                eidLow.indexOf('semantic_core') !== -1) {
+                                return;
+                            }
+                        }
 
                         // Preserve TimelineTimelineModule grouping on Home timelines so self-thread
                         // chains (e.g. 1/2 -> 2/2 by the same author) stay linked while 3rd-party replies filter out.
@@ -1204,10 +1215,39 @@ object XWebScripts {
                         articles = seenContainers;
                     }
 
+                    var statusPathM = String(window.location ? window.location.pathname : '').match(/\/status\/(\d+)/);
+                    var onStatusFocalId = statusPathM ? statusPathM[1] : '';
+
+                    // On /status/ pages, locate X's "Discover more" / "More posts" / "Узнать больше" divider
+                    // so we NEVER scrape unrelated recommended posts rendered below the actual replies.
+                    var discoverCutoffEl = null;
+                    if (onStatusFocalId) {
+                        try {
+                            var headings = document.querySelectorAll('main h1, main h2, main h3, main [role="heading"], main span');
+                            for (var hi = 0; hi < headings.length; hi++) {
+                                var hEl = headings[hi];
+                                if (hEl.closest('article')) continue;
+                                var hTxt = (hEl.innerText || '').trim().toLowerCase();
+                                if (hTxt === 'discover more' || hTxt === 'more posts' || hTxt === 'more tweets' ||
+                                    hTxt === 'you might like' || hTxt === 'sourced from across x' ||
+                                    hTxt === 'узнать больше' || hTxt === 'другие посты' || hTxt === 'похожие посты' ||
+                                    hTxt === 'вам может понравиться' || hTxt === 'ещё посты' ||
+                                    hTxt === 'descubrir más' || hTxt === 'mehr entdecken' || hTxt === 'découvrir plus') {
+                                    discoverCutoffEl = hEl;
+                                    break;
+                                }
+                            }
+                        } catch (e) {}
+                    }
+
                     var results = [];
                     var seen = {};
                     for (var i = 0; i < articles.length; i++) {
                         var art = articles[i];
+                        // Skip any post rendered after the "Discover more" divider on /status/ pages
+                        if (discoverCutoffEl && (discoverCutoffEl.compareDocumentPosition(art) & 4) !== 0) {
+                            continue;
+                        }
                         var userNameEl = art.querySelector('[data-testid="User-Name"]');
 
                         // Find ONLY a real nested Quoted Tweet card (never the main tweet's own clickable wrapper)
@@ -1639,6 +1679,8 @@ object XWebScripts {
 
                         if (!text && media.length === 0 && !quotedTweet) continue;
                         if (art.querySelector('[data-testid="placementTracking"]')) continue;
+                        // Replies on a /status/ page are never reposts; skip leaked repost cards
+                        if (onStatusFocalId && repostedBy && id !== onStatusFocalId) continue;
 
                         results.push({
                             id: id,

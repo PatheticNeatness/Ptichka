@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -51,6 +52,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,12 +93,14 @@ fun TweetDetailScreen(
     translations: Map<String, TweetTranslation>,
     targetLanguageCode: String,
     isLoading: Boolean,
+    isRefreshing: Boolean = false,
     statusMessage: String = "",
     chromeVisible: Boolean = true,
     autoHideBars: Boolean = true,
     useExternalBrowser: Boolean = false,
     onChromeVisibilityChanged: (Boolean) -> Unit = {},
     onOpenXWeb: () -> Unit = {},
+    onRefresh: () -> Unit = {},
     onBack: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onAuthorClick: (TweetAuthor) -> Unit,
@@ -114,6 +120,7 @@ fun TweetDetailScreen(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val pullState = rememberPullToRefreshState()
     val currentRepliesCount by rememberUpdatedState(replies.size)
     val currentIsLoading by rememberUpdatedState(isLoading)
     val currentOnLoadMore by rememberUpdatedState(onLoadMoreReplies)
@@ -204,6 +211,21 @@ fun TweetDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(hideOnDragConnection)
+        ) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            state = pullState,
+            indicator = {
+                PullToRefreshDefaults.LoadingIndicator(
+                    state = pullState,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = innerPadding.calculateTopPadding() + 8.dp)
+                )
+            },
+            modifier = Modifier.fillMaxSize()
         ) {
         LazyColumn(
             state = listState,
@@ -470,6 +492,7 @@ fun TweetDetailScreen(
                 }
             }
         }
+        }
 
         // Floating Reply & Quote pill + Open X Web button aligned on the exact same row —
         // both disappear and return smoothly together with scrolling.
@@ -534,7 +557,7 @@ fun TweetDetailScreen(
 
                 FloatingActionButton(
                     onClick = onOpenXWeb,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CircleShape,
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),

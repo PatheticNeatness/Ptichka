@@ -3,8 +3,10 @@ package com.ptichka.client.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,8 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
@@ -69,6 +73,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1122,14 +1130,19 @@ fun SettingsSheet(
                         }
                     }
 
-                    // Last 5 versions changelog
+                    // Last 5 versions changelog (collapsible, collapsed by default)
+                    var changelogExpanded by remember { mutableStateOf(false) }
                     Spacer(Modifier.height(14.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { changelogExpanded = !changelogExpanded }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = "Changelog (last 5 versions)",
@@ -1138,12 +1151,19 @@ fun SettingsSheet(
                             modifier = Modifier.weight(1f)
                         )
                         if (isLoadingRecentReleases) {
-                            LoadingIndicator(modifier = Modifier.size(22.dp))
+                            LoadingIndicator(modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
+                        Icon(
+                            imageVector = if (changelogExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (changelogExpanded) "Collapse changelog" else "Expand changelog",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
-                    Spacer(Modifier.height(8.dp))
-
+                    AnimatedVisibility(visible = changelogExpanded) {
+                        Column(modifier = Modifier.padding(top = 8.dp)) {
                     if (recentReleases.isEmpty()) {
                         Text(
                             text = if (isLoadingRecentReleases) {
@@ -1255,6 +1275,8 @@ fun SettingsSheet(
                                     }
                                 }
                             }
+                        }
+                    }
                         }
                     }
                 }

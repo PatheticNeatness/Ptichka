@@ -199,7 +199,12 @@ object XGraphQlParser {
                 if (entryId.startsWith("who-to-follow") ||
                     entryId.startsWith("cursor-") ||
                     entryId.startsWith("messageprompt") ||
-                    entryId.startsWith("verticalgrid")
+                    entryId.startsWith("verticalgrid") ||
+                    entryId.contains("relatedtweets") ||
+                    entryId.contains("discover") ||
+                    entryId.contains("moretweets") ||
+                    entryId.contains("recommended") ||
+                    entryId.contains("semantic_core")
                 ) {
                     return
                 }

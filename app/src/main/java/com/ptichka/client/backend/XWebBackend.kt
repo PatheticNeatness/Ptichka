@@ -754,6 +754,43 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
+    fun refreshTweetDetail(tweet: Tweet) {
+        val statusUrl = canonicalStatusUrl(tweet)
+        activeDetailTweetId = tweet.id
+        activeDetailTweetUrl = statusUrl
+        detailUrlFallbackTriggered = true
+        detailNetworkRepliesReceived = false
+        lastDetailTrace = ""
+        lastDomDebug = ""
+        lastLoadMoreRepliesMs = 0L
+        timelineCursors.remove("TweetDetail")
+        _detailTweets.value = listOf(tweet)
+
+        scope.launch {
+            val fxChain = FxTwitterFallback.fetchTweetWithParentChain(tweet.author.handle, tweet.id)
+            if (fxChain.isNotEmpty() && activeDetailTweetId == tweet.id) {
+                _detailTweets.update { existing -> mergeDetailWithChain(existing, fxChain, tweet.id) }
+            }
+        }
+
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Refreshing post & replies…") }
+            wv.loadUrl(statusUrl)
+            mainHandler.postDelayed({
+                if (activeDetailTweetId == tweet.id) {
+                    wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                    scheduleDomScrapes(wv)
+                }
+            }, 1400L)
+            mainHandler.postDelayed({
+                if (activeDetailTweetId == tweet.id && _status.value.isLoading) {
+                    _status.update { it.copy(isLoading = false) }
+                }
+            }, 5500L)
+        }
+    }
+
     fun clearTweetDetail() {
         activeDetailTweetId = null
         activeDetailTweetUrl = ""
@@ -878,6 +915,7 @@ class XWebBackend(private val appContext: Context) {
         scope.launch {
             val lower = opName.lowercase()
             val curUrl = _status.value.currentUrl
+            val detailId = activeDetailTweetId
             val isExplicitHome = lower.contains("hometimeline") ||
                 lower.contains("homelatest") ||
                 lower.contains("following")
@@ -885,12 +923,12 @@ class XWebBackend(private val appContext: Context) {
             val isExplicitProfile = lower.contains("usertweets") ||
                 lower.contains("usermedia") ||
                 lower.contains("likes")
+            val isExplicitDetailOp = lower.contains("tweetdetail") ||
+                lower.contains("conversation") ||
+                lower.contains("tweetresultbyrestid")
+            val isOnActiveDetailUrl = detailId != null && curUrl.contains("/status/$detailId")
             val isDetail = !isExplicitHome && !isExplicitSearch && !isExplicitProfile && (
-                lower.contains("tweetdetail") ||
-                    lower.contains("conversation") ||
-                    lower.contains("tweetresultbyrestid") ||
-                    activeDetailTweetId != null ||
-                    curUrl.contains("/status/")
+                isExplicitDetailOp || isOnActiveDetailUrl
                 )
             val isSearch = !isDetail && (isExplicitSearch || curUrl.contains("/search"))
             val isUserProfile = !isDetail && !isSearch && (
@@ -928,6 +966,16 @@ class XWebBackend(private val appContext: Context) {
                 }
 
                 isDetail -> {
+                    if (detailId != null) {
+                        // Only accept detail payloads that actually match the active detail URL or contain the active tweet/thread
+                        val matchesThread = isOnActiveDetailUrl ||
+                            parsed.any {
+                                it.id == detailId ||
+                                    it.inReplyToTweetId == detailId ||
+                                    it.conversationId == detailId
+                            }
+                        if (!matchesThread) return@launch
+                    }
                     if (parsed.size > 1) detailNetworkRepliesReceived = true
                     _detailTweets.update { existing -> mergeTweets(existing, parsed) }
                     _status.update {
@@ -1443,9 +1491,9 @@ class XWebBackend(private val appContext: Context) {
                 if (parsed.isEmpty()) return@launch
                 val url = _status.value.currentUrl
                 val detailId = activeDetailTweetId
-                val matchesActiveDetail = detailId != null && (
-                    url.contains("/status/") || parsed.any { it.id == detailId }
-                )
+                // STRICT: Only route DOM scrapes to TweetDetail when WebView is actually on that exact /status/<id> URL
+                // (never leak Home feed posts into _detailTweets before navigation completes!)
+                val matchesActiveDetail = detailId != null && url.contains("/status/$detailId")
                 when {
                     url.contains("/search") && !matchesActiveDetail -> {
                         _searchTweets.update { existing -> mergeDomFallback(existing, parsed) }

@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
@@ -241,12 +241,14 @@ private fun PtichkaRoot(
                         translations = state.translations,
                         targetLanguageCode = state.translationSettings.targetLanguageCode,
                         isLoading = state.backendStatus.isLoading,
+                        isRefreshing = state.isRefreshingDetail,
                         statusMessage = state.backendStatus.lastSyncMessage,
                         chromeVisible = chromeVisible,
                         autoHideBars = state.appSettings.autoHideBarsOnScroll,
                         useExternalBrowser = state.appSettings.openXWebInExternalBrowser,
                         onChromeVisibilityChanged = { chromeVisible = it },
                         onOpenXWeb = openCurrentPageInXWeb,
+                        onRefresh = viewModel::refreshTweetDetail,
                         ownHandle = ownHandle,
                         onBack = viewModel::closeTweetDetail,
                         onLoadMoreReplies = viewModel::loadMoreReplies,
@@ -460,7 +462,7 @@ private fun PtichkaRoot(
                 val useExternal = state.appSettings.openXWebInExternalBrowser
                 FloatingActionButton(
                     onClick = openCurrentPageInXWeb,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CircleShape,
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),

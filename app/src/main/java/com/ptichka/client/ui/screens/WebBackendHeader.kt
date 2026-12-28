@@ -11,8 +11,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -53,7 +55,7 @@ fun WebBackendHeader(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isSignInMode) "Sign in to X" else "X Web Backend",
+                        text = if (isSignInMode) "Sign in to X" else "X Web",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -64,21 +66,6 @@ fun WebBackendHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                if (!isSignInMode && status.capturedGraphQlOps > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.padding(end = 6.dp)
-                    ) {
-                        Text(
-                            text = "${status.capturedGraphQlOps} ops",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
                 }
 
                 IconButton(onClick = onReloadClick) {
@@ -94,6 +81,11 @@ fun WebBackendHeader(
                         Icon(Icons.Rounded.Check, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
                         Text("Done")
+                    }
+                } else {
+                    Spacer(Modifier.width(4.dp))
+                    FilledTonalIconButton(onClick = onDoneClick) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close X Web")
                     }
                 }
             }

@@ -78,7 +78,8 @@ data class PtichkaUiState(
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
     val recentReleases: List<AppReleaseInfo> = emptyList(),
     val isLoadingRecentReleases: Boolean = false,
-    val isRefreshing: Boolean = false
+    val isRefreshing: Boolean = false,
+    val isRefreshingDetail: Boolean = false
 )
 
 class PtichkaViewModel(application: Application) : AndroidViewModel(application) {
@@ -286,7 +287,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                             selectedDetailTweet = updatedFocal,
                             detailAncestors = split.ancestors,
                             detailThreadContinuations = split.continuations,
-                            detailReplies = split.replies
+                            detailReplies = split.replies,
+                            isRefreshingDetail = if (!state.backendStatus.isLoading) false else state.isRefreshingDetail
                         )
                     }
                 }
@@ -567,6 +569,24 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     fun loadMoreReplies() {
         if (_uiState.value.backendStatus.isDemoMode) return
         backend.loadMoreReplies()
+    }
+
+    fun refreshTweetDetail() {
+        val focal = _uiState.value.selectedDetailTweet ?: return
+        _uiState.update { it.copy(isRefreshingDetail = true) }
+        if (_uiState.value.backendStatus.isDemoMode) {
+            viewModelScope.launch {
+                delay(600L)
+                _uiState.update { it.copy(isRefreshingDetail = false) }
+                _snackbarMessages.tryEmit("Post up to date")
+            }
+            return
+        }
+        backend.refreshTweetDetail(focal)
+        viewModelScope.launch {
+            delay(4000L)
+            _uiState.update { it.copy(isRefreshingDetail = false) }
+        }
     }
 
     fun openQuotedTweet(quoted: QuotedTweet) {
@@ -1152,68 +1172,132 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(themeSettings = next) }
     }
 
-    private data class ThreadDetailSplit(
+    internal data class ThreadDetailSplit(
         val ancestors: List<Tweet>,
         val continuations: List<Tweet>,
         val replies: List<Tweet>
     )
 
-    private fun splitThreadDetail(focal: Tweet, allTweets: List<Tweet>): ThreadDetailSplit {
-        val byId = allTweets.associateBy { it.id }
+    companion object {
+        internal fun splitThreadDetail(focal: Tweet, allTweets: List<Tweet>): ThreadDetailSplit {
+            val byId = allTweets.associateBy { it.id }
+            val focalSnowflake = focal.id.toLongOrNull()
+            val threadConvId = focal.conversationId?.takeIf { it.isNotBlank() } ?: focal.id
 
-        // 1. Walk parent chain backwards via inReplyToTweetId
-        val ancestorReversed = mutableListOf<Tweet>()
-        val ancestorIds = HashSet<String>()
-        var parentId = focal.inReplyToTweetId
-        while (!parentId.isNullOrBlank() && parentId != focal.id && ancestorIds.add(parentId)) {
-            val parent = byId[parentId] ?: break
-            ancestorReversed.add(parent)
-            parentId = parent.inReplyToTweetId
-        }
-        val ancestors = ancestorReversed.reversed().toMutableList()
+            // 1. Walk strict parent chain backwards via inReplyToTweetId
+            val ancestorReversed = mutableListOf<Tweet>()
+            val ancestorIds = HashSet<String>()
+            var parentId = focal.inReplyToTweetId
+            while (!parentId.isNullOrBlank() && parentId != focal.id && ancestorIds.add(parentId)) {
+                val parent = byId[parentId] ?: break
+                ancestorReversed.add(parent)
+                parentId = parent.inReplyToTweetId
+            }
+            val ancestors = ancestorReversed.reversed().toMutableList()
 
-        // Also capture any tweets that appeared strictly BEFORE focal in TweetDetail order
-        // (covers DOM fallback threads where inReplyToTweetId may be absent)
-        val focalIdx = allTweets.indexOfFirst { it.id == focal.id }
-        if (focalIdx > 0) {
-            for (i in 0 until focalIdx) {
-                val t = allTweets[i]
-                if (t.id != focal.id && ancestorIds.add(t.id)) {
-                    ancestors.add(t)
+            // Only include additional pre-focal tweets as ancestors when they are genuinely
+            // connected to this thread (never leak unrelated Home/Discover tweets between chained posts!)
+            val focalIdx = allTweets.indexOfFirst { it.id == focal.id }
+            if (focalIdx > 0) {
+                for (i in 0 until focalIdx) {
+                    val t = allTweets[i]
+                    if (t.id == focal.id || t.id in ancestorIds) continue
+                    if (!t.repostedBy.isNullOrBlank()) continue
+                    val tSnow = t.id.toLongOrNull()
+                    val isOlder = focalSnowflake == null || tSnow == null || tSnow < focalSnowflake
+                    if (!isOlder) continue
+
+                    val sameConversation = !t.conversationId.isNullOrBlank() &&
+                        (t.conversationId == threadConvId || t.conversationId == focal.conversationId)
+                    val matchesReplyingTo = !focal.replyingTo.isNullOrBlank() &&
+                        t.author.handle.equals(focal.replyingTo, ignoreCase = true)
+                    val isRootOfThread = t.id == threadConvId
+                    val isSameAuthorPreChain = t.author.handle.equals(focal.author.handle, ignoreCase = true) &&
+                        (sameConversation || isRootOfThread || !focal.inReplyToTweetId.isNullOrBlank())
+
+                    if (sameConversation || matchesReplyingTo || isRootOfThread || isSameAuthorPreChain) {
+                        if (ancestorIds.add(t.id)) {
+                            ancestors.add(t)
+                        }
+                    }
                 }
             }
-        }
+            // Keep ancestors strictly chronological so chained posts are never out of order
+            ancestors.sortWith(compareBy<Tweet> { it.id.toLongOrNull() ?: Long.MAX_VALUE })
 
-        // 2. Walk author's own self-thread continuations forward from focal
-        val continuations = mutableListOf<Tweet>()
-        val continuationIds = HashSet<String>()
-        var tailId = focal.id
-        while (true) {
-            val nextSelf = allTweets.firstOrNull { candidate ->
-                candidate.id != focal.id &&
-                    candidate.id !in ancestorIds &&
-                    candidate.id !in continuationIds &&
-                    candidate.author.handle.equals(focal.author.handle, ignoreCase = true) &&
-                    (candidate.inReplyToTweetId == tailId ||
+            // 2. Walk author's own self-thread continuations forward from focal
+            val continuations = mutableListOf<Tweet>()
+            val continuationIds = HashSet<String>()
+            var tailId = focal.id
+            var tailSnowflake = focalSnowflake
+            while (true) {
+                val nextSelf = allTweets.firstOrNull { candidate ->
+                    if (candidate.id == focal.id ||
+                        candidate.id in ancestorIds ||
+                        candidate.id in continuationIds ||
+                        !candidate.repostedBy.isNullOrBlank()
+                    ) return@firstOrNull false
+
+                    if (!candidate.author.handle.equals(focal.author.handle, ignoreCase = true)) {
+                        return@firstOrNull false
+                    }
+                    val cSnow = candidate.id.toLongOrNull()
+                    if (tailSnowflake != null && cSnow != null && cSnow <= tailSnowflake) {
+                        return@firstOrNull false
+                    }
+                    candidate.inReplyToTweetId == tailId ||
                         (candidate.inReplyToTweetId == null &&
                             !focal.conversationId.isNullOrBlank() &&
-                            candidate.conversationId == focal.conversationId))
-            } ?: break
-            continuations.add(nextSelf)
-            continuationIds.add(nextSelf.id)
-            tailId = nextSelf.id
-        }
+                            candidate.conversationId == focal.conversationId)
+                } ?: break
+                continuations.add(nextSelf)
+                continuationIds.add(nextSelf.id)
+                tailId = nextSelf.id
+                tailSnowflake = nextSelf.id.toLongOrNull() ?: tailSnowflake
+            }
 
-        // 3. Remaining tweets are replies
-        val replies = allTweets.filter {
-            it.id != focal.id && it.id !in ancestorIds && it.id !in continuationIds
-        }
+            // 3. Strictly filter remaining tweets so unrelated Discover More / Home posts NEVER appear in replies
+            val threadAnchorIds = HashSet<String>().apply {
+                add(focal.id)
+                addAll(ancestorIds)
+                addAll(continuationIds)
+            }
+            val acceptedReplyIds = HashSet<String>()
+            val candidates = allTweets.filter {
+                it.id != focal.id && it.id !in ancestorIds && it.id !in continuationIds
+            }
 
-        return ThreadDetailSplit(
-            ancestors = ancestors,
-            continuations = continuations,
-            replies = replies
-        )
+            // Pass 1: identify definitely-valid replies + DOM replies without conflicting metadata
+            val replies = mutableListOf<Tweet>()
+            for (t in candidates) {
+                // Replies on a post page are never reposts
+                if (!t.repostedBy.isNullOrBlank()) continue
+
+                // Chronological Twitter Snowflake invariant: a reply CANNOT have an older ID than the focal post
+                val tSnow = t.id.toLongOrNull()
+                if (focalSnowflake != null && tSnow != null && tSnow <= focalSnowflake) continue
+
+                val hasConv = !t.conversationId.isNullOrBlank()
+                val convMatches = hasConv && (t.conversationId == threadConvId || t.conversationId == focal.id)
+                val parentMatchesThread = !t.inReplyToTweetId.isNullOrBlank() &&
+                    (t.inReplyToTweetId in threadAnchorIds || t.inReplyToTweetId in acceptedReplyIds)
+
+                // If conversationId is known and does NOT match this thread (and doesn't reply to thread), drop it!
+                if (hasConv && !convMatches && !parentMatchesThread) continue
+
+                // If inReplyToTweetId is known, it must belong to this thread or conversation
+                if (!t.inReplyToTweetId.isNullOrBlank() && !parentMatchesThread && !convMatches) continue
+
+                acceptedReplyIds.add(t.id)
+                replies.add(t)
+            }
+
+            return ThreadDetailSplit(
+                ancestors = ancestors,
+                continuations = continuations,
+                replies = replies
+            )
+        }
     }
 
     private fun applyOptimistic(

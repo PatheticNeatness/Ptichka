@@ -3,6 +3,9 @@ package com.ptichka.client
 import com.ptichka.client.data.FxTwitterFallback
 import com.ptichka.client.data.XGraphQlParser
 import com.ptichka.client.model.MediaType
+import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.ui.state.PtichkaViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -906,5 +909,189 @@ class XGraphQlParserTest {
         assertEquals(1, t.quoteCount)
         assertEquals("2137455936000000001", t.inReplyToTweetId)
         assertEquals("2137455936000000001", t.conversationId)
+    }
+
+    @Test
+    fun filtersDiscoverMoreRelatedTweetsFromGraphQlDetail() {
+        val detailWithDiscover = """
+            {
+              "data": {
+                "threaded_conversation_with_injections_v2": {
+                  "instructions": [
+                    {
+                      "type": "TimelineAddEntries",
+                      "entries": [
+                        {
+                          "entryId": "tweet-2000000000000000100",
+                          "content": {
+                            "itemContent": {
+                              "tweet_results": {
+                                "result": {
+                                  "__typename": "Tweet",
+                                  "rest_id": "2000000000000000100",
+                                  "core": { "user_results": { "result": { "core": { "name": "Alice", "screen_name": "alice" } } } },
+                                  "legacy": { "id_str": "2000000000000000100", "full_text": "Main focal tweet", "conversation_id_str": "2000000000000000100" }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "entryId": "conversationthread-2000000000000000200",
+                          "content": {
+                            "items": [
+                              {
+                                "item": {
+                                  "itemContent": {
+                                    "tweet_results": {
+                                      "result": {
+                                        "__typename": "Tweet",
+                                        "rest_id": "2000000000000000200",
+                                        "core": { "user_results": { "result": { "core": { "name": "Bob", "screen_name": "bob" } } } },
+                                        "legacy": {
+                                          "id_str": "2000000000000000200",
+                                          "full_text": "Genuine reply!",
+                                          "in_reply_to_status_id_str": "2000000000000000100",
+                                          "conversation_id_str": "2000000000000000100"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "entryId": "tweetdetailrelatedtweets-12345",
+                          "content": {
+                            "items": [
+                              {
+                                "item": {
+                                  "itemContent": {
+                                    "tweet_results": {
+                                      "result": {
+                                        "__typename": "Tweet",
+                                        "rest_id": "2000000000000000999",
+                                        "core": { "user_results": { "result": { "core": { "name": "Random", "screen_name": "random" } } } },
+                                        "legacy": { "id_str": "2000000000000000999", "full_text": "Unrelated Discover More post!", "conversation_id_str": "2000000000000000999" }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = XGraphQlParser.parseTweetsFromGraphQl(detailWithDiscover, primaryEntryOnlyForModules = false)
+        assertEquals(listOf("2000000000000000100", "2000000000000000200"), parsed.map { it.id })
+    }
+
+    @Test
+    fun splitThreadDetailExcludesUnrelatedTweetsFromChainsAndReplies() {
+        val alice = TweetAuthor(name = "Alice", handle = "alice")
+        val bob = TweetAuthor(name = "Bob", handle = "bob")
+        val rando = TweetAuthor(name = "Rando", handle = "rando")
+
+        val ancestor1 = Tweet(
+            id = "2000000000000000050",
+            author = alice,
+            text = "Thread part 1/3",
+            createdAt = "",
+            relativeTime = "3h",
+            conversationId = "2000000000000000050"
+        )
+        val unrelatedBefore = Tweet(
+            id = "2000000000000000075",
+            author = rando,
+            text = "Unrelated Home tweet wedged before focal",
+            createdAt = "",
+            relativeTime = "2h",
+            conversationId = "2000000000000000075"
+        )
+        val focal = Tweet(
+            id = "2000000000000000100",
+            author = alice,
+            text = "Thread part 2/3 (focal)",
+            createdAt = "",
+            relativeTime = "2h",
+            inReplyToTweetId = "2000000000000000050",
+            conversationId = "2000000000000000050"
+        )
+        val continuation = Tweet(
+            id = "2000000000000000120",
+            author = alice,
+            text = "Thread part 3/3",
+            createdAt = "",
+            relativeTime = "2h",
+            inReplyToTweetId = "2000000000000000100",
+            conversationId = "2000000000000000050"
+        )
+        val realReply = Tweet(
+            id = "2000000000000000200",
+            author = bob,
+            text = "Awesome thread!",
+            createdAt = "",
+            relativeTime = "1h",
+            inReplyToTweetId = "2000000000000000100",
+            conversationId = "2000000000000000050"
+        )
+        val domReplyNoConv = Tweet(
+            id = "2000000000000000250",
+            author = bob,
+            text = "DOM-only reply without conversationId",
+            createdAt = "",
+            relativeTime = "30m"
+        )
+        val unrelatedDiscoverNewer = Tweet(
+            id = "2000000000000000300",
+            author = rando,
+            text = "Discover more unrelated newer post",
+            createdAt = "",
+            relativeTime = "20m",
+            conversationId = "2000000000000000300"
+        )
+        val unrelatedOlderDom = Tweet(
+            id = "2000000000000000010",
+            author = rando,
+            text = "Older tweet from Discover More without conversationId",
+            createdAt = "",
+            relativeTime = "1d"
+        )
+        val leakedRepost = Tweet(
+            id = "2000000000000000400",
+            author = rando,
+            text = "Leaked repost",
+            createdAt = "",
+            relativeTime = "10m",
+            repostedBy = "Someone"
+        )
+
+        val split = PtichkaViewModel.splitThreadDetail(
+            focal = focal,
+            allTweets = listOf(
+                ancestor1,
+                unrelatedBefore,
+                focal,
+                continuation,
+                realReply,
+                domReplyNoConv,
+                unrelatedDiscoverNewer,
+                unrelatedOlderDom,
+                leakedRepost
+            )
+        )
+
+        assertEquals(listOf("2000000000000000050"), split.ancestors.map { it.id })
+        assertEquals(listOf("2000000000000000120"), split.continuations.map { it.id })
+        assertEquals(listOf("2000000000000000200", "2000000000000000250"), split.replies.map { it.id })
     }
 }
