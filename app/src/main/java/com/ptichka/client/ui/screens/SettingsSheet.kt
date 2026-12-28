@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Refresh
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -52,10 +54,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.BuildConfig
+import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.model.ColorSeed
 import com.ptichka.client.model.ThemeMode
 import com.ptichka.client.model.ThemeSettings
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -66,6 +70,8 @@ fun SettingsSheet(
     onSelectSeed: (ColorSeed) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
+    onDownloadAndInstallUpdate: (AppReleaseInfo) -> Unit,
+    onInstallDownloadedUpdate: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -101,7 +107,7 @@ fun SettingsSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Customize Material 3 Expressive palettes and check for GitHub releases.",
+                text = "Customize Material 3 Expressive palettes and install GitHub updates directly.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -142,7 +148,7 @@ fun SettingsSheet(
 
                         if (updateState is UpdateCheckState.Checking) {
                             LoadingIndicator(modifier = Modifier.size(36.dp))
-                        } else {
+                        } else if (updateState !is UpdateCheckState.Downloading) {
                             FilledTonalButton(
                                 onClick = onCheckForUpdates,
                                 shape = RoundedCornerShape(18.dp)
@@ -153,7 +159,7 @@ fun SettingsSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Check for updates")
+                                Text("Check")
                             }
                         }
                     }
@@ -196,20 +202,6 @@ fun SettingsSheet(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
-                            FilledTonalButton(
-                                onClick = { openExternalUrl(updateState.releaseUrl) },
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("View releases on GitHub")
-                            }
                         }
 
                         is UpdateCheckState.UpdateAvailable -> {
@@ -249,9 +241,14 @@ fun SettingsSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        val downloadTarget = rel.apkDownloadUrl ?: rel.htmlUrl
                                         Button(
-                                            onClick = { openExternalUrl(downloadTarget) },
+                                            onClick = {
+                                                if (rel.apkDownloadUrl != null) {
+                                                    onDownloadAndInstallUpdate(rel)
+                                                } else {
+                                                    openExternalUrl(rel.htmlUrl)
+                                                }
+                                            },
                                             shape = RoundedCornerShape(18.dp),
                                             modifier = Modifier.weight(1f)
                                         ) {
@@ -261,7 +258,7 @@ fun SettingsSheet(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(Modifier.width(6.dp))
-                                            Text(if (rel.apkDownloadUrl != null) "Download APK" else "Get Update")
+                                            Text("Download & Install")
                                         }
                                         FilledTonalButton(
                                             onClick = { openExternalUrl(rel.htmlUrl) },
@@ -273,6 +270,77 @@ fun SettingsSheet(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        is UpdateCheckState.Downloading -> {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    val progress = updateState.progress
+                                    val sizeLabel = if (updateState.totalBytes > 0L) {
+                                        "${formatMb(updateState.downloadedBytes)} / ${formatMb(updateState.totalBytes)} MB"
+                                    } else {
+                                        "${formatMb(updateState.downloadedBytes)} MB"
+                                    }
+                                    Text(
+                                        text = "Downloading ${updateState.release.tagName}… ($sizeLabel)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    if (progress != null) {
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+
+                        is UpdateCheckState.ReadyToInstall -> {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = "${updateState.release.tagName} ready to install",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    if (updateState.needsPermissionHint) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Enable 'Allow from this source' for Ptichka in Android Settings, then tap Install below.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(
+                                        onClick = onInstallDownloadedUpdate,
+                                        shape = RoundedCornerShape(18.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.InstallMobile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Install ${updateState.release.tagName}")
                                     }
                                 }
                             }
@@ -438,6 +506,10 @@ fun SettingsSheet(
             }
         }
     }
+}
+
+private fun formatMb(bytes: Long): String {
+    return String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
 }
 
 @Composable

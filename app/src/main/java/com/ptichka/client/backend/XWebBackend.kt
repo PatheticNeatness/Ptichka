@@ -54,8 +54,14 @@ class XWebBackend(private val appContext: Context) {
     private val _status = MutableStateFlow(BackendStatus())
     val status: StateFlow<BackendStatus> = _status.asStateFlow()
 
-    private val _homeTweets = MutableStateFlow<List<Tweet>>(emptyList())
-    val homeTweets: StateFlow<List<Tweet>> = _homeTweets.asStateFlow()
+    private val _forYouTweets = MutableStateFlow<List<Tweet>>(emptyList())
+    val forYouTweets: StateFlow<List<Tweet>> = _forYouTweets.asStateFlow()
+
+    private val _followingTweets = MutableStateFlow<List<Tweet>>(emptyList())
+    val followingTweets: StateFlow<List<Tweet>> = _followingTweets.asStateFlow()
+
+    @Volatile
+    private var activeFeedTab: FeedTab = FeedTab.FOR_YOU
 
     private val _searchTweets = MutableStateFlow<List<Tweet>>(emptyList())
     val searchTweets: StateFlow<List<Tweet>> = _searchTweets.asStateFlow()
@@ -241,12 +247,30 @@ class XWebBackend(private val appContext: Context) {
             if (!alreadyOnHome) {
                 wv.loadUrl("https://x.com/home")
             } else if (forceReload) {
+                if (activeFeedTab == FeedTab.FOLLOWING) {
+                    _followingTweets.value = emptyList()
+                } else {
+                    _forYouTweets.value = emptyList()
+                }
                 wv.reload()
+                if (activeFeedTab == FeedTab.FOLLOWING) {
+                    mainHandler.postDelayed({
+                        wv.evaluateJavascript(
+                            XWebScripts.switchHomeTabScript(1, FeedTab.FOLLOWING.label),
+                            null
+                        )
+                    }, 2200L)
+                }
             } else {
                 // Already on /home right after SPA login — scrape immediately without wiping React state
                 scheduleDomScrapes(wv)
                 mainHandler.postDelayed({
-                    if (_homeTweets.value.isEmpty()) {
+                    val curList = if (activeFeedTab == FeedTab.FOLLOWING) {
+                        _followingTweets.value
+                    } else {
+                        _forYouTweets.value
+                    }
+                    if (curList.isEmpty()) {
                         wv.reload()
                     } else {
                         _status.update { it.copy(isLoading = false) }
@@ -257,17 +281,33 @@ class XWebBackend(private val appContext: Context) {
     }
 
     fun switchFeedTab(tab: FeedTab) {
+        activeFeedTab = tab
+        val tabIndex = if (tab == FeedTab.FOLLOWING) 1 else 0
         mainHandler.post {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Switching to ${tab.label}…") }
-            wv.evaluateJavascript(XWebScripts.switchHomeTabScript(tab.label)) { res ->
+            val curUrl = wv.url.orEmpty()
+            if (!curUrl.contains("x.com/home") && !curUrl.contains("twitter.com/home")) {
+                wv.loadUrl("https://x.com/home")
+                mainHandler.postDelayed({
+                    wv.evaluateJavascript(XWebScripts.switchHomeTabScript(tabIndex, tab.label), null)
+                    scheduleDomScrapes(wv)
+                }, 2200L)
+                return@post
+            }
+            wv.evaluateJavascript(XWebScripts.switchHomeTabScript(tabIndex, tab.label)) { res ->
                 if (res != "true") {
                     wv.loadUrl("https://x.com/home")
+                    mainHandler.postDelayed({
+                        wv.evaluateJavascript(XWebScripts.switchHomeTabScript(tabIndex, tab.label), null)
+                        scheduleDomScrapes(wv)
+                    }, 2200L)
+                } else {
+                    scheduleDomScrapes(wv)
                 }
-                scheduleDomScrapes(wv)
                 mainHandler.postDelayed({
                     _status.update { it.copy(isLoading = false) }
-                }, 2200L)
+                }, 2400L)
             }
         }
     }
@@ -369,7 +409,8 @@ class XWebBackend(private val appContext: Context) {
             CookieManager.getInstance().flush()
             webView?.clearCache(true)
             webView?.clearHistory()
-            _homeTweets.value = emptyList()
+            _forYouTweets.value = emptyList()
+            _followingTweets.value = emptyList()
             _searchTweets.value = emptyList()
             _detailTweets.value = emptyList()
             _status.value = BackendStatus(
@@ -425,12 +466,22 @@ class XWebBackend(private val appContext: Context) {
                         }
                     }
 
-                    else -> {
-                        _homeTweets.update { existing -> mergeTweets(existing, parsed) }
+                    lower.contains("homelatest") || lower.contains("following") -> {
+                        _followingTweets.update { existing -> mergeTweets(existing, parsed) }
                         _status.update {
                             it.copy(
                                 isLoading = false,
-                                lastSyncMessage = "Synced ${parsed.size} posts via $opName"
+                                lastSyncMessage = "Synced ${parsed.size} Following posts"
+                            )
+                        }
+                    }
+
+                    lower.contains("hometimeline") || lower == "resttimeline" -> {
+                        _forYouTweets.update { existing -> mergeTweets(existing, parsed) }
+                        _status.update {
+                            it.copy(
+                                isLoading = false,
+                                lastSyncMessage = "Synced ${parsed.size} For you posts"
                             )
                         }
                     }
@@ -458,15 +509,16 @@ class XWebBackend(private val appContext: Context) {
                         }
                     }
                     else -> {
-                        _homeTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        val targetFlow = if (activeFeedTab == FeedTab.FOLLOWING) {
+                            _followingTweets
+                        } else {
+                            _forYouTweets
+                        }
+                        targetFlow.update { existing -> mergeDomFallback(existing, parsed) }
                         _status.update {
                             it.copy(
                                 isLoading = false,
-                                lastSyncMessage = if (it.capturedGraphQlOps > 0) {
-                                    "Synced ${parsed.size} posts"
-                                } else {
-                                    "Synced ${parsed.size} posts from X web"
-                                }
+                                lastSyncMessage = "Synced ${parsed.size} ${activeFeedTab.label} posts"
                             )
                         }
                     }

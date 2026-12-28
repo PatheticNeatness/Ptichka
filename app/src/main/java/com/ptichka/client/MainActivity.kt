@@ -8,8 +8,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +26,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -61,6 +67,11 @@ private fun PtichkaRoot(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var chromeVisible by remember { mutableStateOf(true) }
+
+    LaunchedEffect(state.selectedAppTab, state.selectedDetailTweet, state.isInSignInWebView) {
+        chromeVisible = true
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { msg ->
@@ -194,6 +205,8 @@ private fun PtichkaRoot(
                             selectedFeedTab = state.selectedFeedTab,
                             backendStatus = state.backendStatus,
                             isRefreshing = state.isRefreshing,
+                            chromeVisible = chromeVisible,
+                            onChromeVisibilityChanged = { chromeVisible = it },
                             onSelectFeedTab = viewModel::selectFeedTab,
                             onRefresh = viewModel::refreshFeed,
                             onLoadMore = viewModel::loadMoreHome,
@@ -213,6 +226,8 @@ private fun PtichkaRoot(
                             query = state.searchQuery,
                             results = state.searchTweets,
                             isLoading = state.backendStatus.isLoading,
+                            chromeVisible = chromeVisible,
+                            onChromeVisibilityChanged = { chromeVisible = it },
                             onQueryChange = viewModel::updateSearchQuery,
                             onSubmitSearch = viewModel::submitSearch,
                             onTweetClick = viewModel::openTweetDetail,
@@ -231,15 +246,33 @@ private fun PtichkaRoot(
             }
             }
 
-            // 3. Expressive Floating Navigation Toolbar (visible on top-level tabs)
-            if (isAuthenticatedOrDemo && !state.isInSignInWebView && state.selectedDetailTweet == null && state.mediaViewer == null) {
+            // 3. Expressive Floating Navigation Toolbar (auto-hides on scroll and returns after)
+            val showFloatingBar = isAuthenticatedOrDemo &&
+                !state.isInSignInWebView &&
+                state.selectedDetailTweet == null &&
+                state.mediaViewer == null
+            AnimatedVisibility(
+                visible = showFloatingBar && (chromeVisible || state.selectedAppTab == AppTab.WEB_BACKEND),
+                enter = slideInVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) { it } + fadeIn(),
+                exit = slideOutVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(10f)
+            ) {
                 ExpressiveFloatingNavBar(
                     selectedTab = state.selectedAppTab,
                     onSelectTab = viewModel::selectAppTab,
-                    onComposeClick = { viewModel.openComposer(ComposerRequest.NewPost) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .zIndex(10f)
+                    onComposeClick = { viewModel.openComposer(ComposerRequest.NewPost) }
                 )
             }
 
@@ -286,6 +319,8 @@ private fun PtichkaRoot(
                     onSelectSeed = viewModel::updateColorSeed,
                     onToggleDynamicColor = viewModel::updateDynamicColor,
                     onCheckForUpdates = viewModel::checkForUpdates,
+                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                    onInstallDownloadedUpdate = viewModel::installDownloadedUpdate,
                     onDismiss = { viewModel.setShowSettingsSheet(false) }
                 )
             }

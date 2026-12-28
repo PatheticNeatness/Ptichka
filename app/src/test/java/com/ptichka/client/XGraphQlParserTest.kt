@@ -169,4 +169,75 @@ class XGraphQlParserTest {
         assertTrue(tweets[0].isLiked)
         assertEquals(1, tweets[0].media.size)
     }
+
+    @Test
+    fun filtersBlankGhostTweetsAndPromotedEntries() {
+        val noisyGraphQl = """
+            {
+              "data": {
+                "home": {
+                  "home_timeline_urt": {
+                    "instructions": [
+                      {
+                        "type": "TimelineAddEntries",
+                        "entries": [
+                          {
+                            "entryId": "promoted-tweet-999",
+                            "content": {
+                              "itemContent": {
+                                "tweet_results": {
+                                  "result": {
+                                    "__typename": "Tweet",
+                                    "rest_id": "999",
+                                    "core": { "user_results": { "result": { "legacy": { "name": "Ad", "screen_name": "ad_brand" } } } },
+                                    "legacy": { "id_str": "999", "full_text": "Buy now!" }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "entryId": "tweet-empty-1",
+                            "content": {
+                              "itemContent": {
+                                "tweet_results": {
+                                  "result": {
+                                    "__typename": "Tweet",
+                                    "rest_id": "777",
+                                    "core": { "user_results": { "result": { "legacy": { "name": "Ghost User", "screen_name": "ghost" } } } },
+                                    "legacy": { "id_str": "777", "full_text": "   " }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "entryId": "tweet-real-2",
+                            "content": {
+                              "itemContent": {
+                                "tweet_results": {
+                                  "result": {
+                                    "__typename": "Tweet",
+                                    "rest_id": "888",
+                                    "core": { "user_results": { "result": { "legacy": { "name": "Real User", "screen_name": "realuser" } } } },
+                                    "legacy": { "id_str": "888", "full_text": "Actual organic post" }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = XGraphQlParser.parseTweetsFromGraphQl(noisyGraphQl)
+        assertEquals(1, parsed.size)
+        assertEquals("888", parsed[0].id)
+        assertEquals("Actual organic post", parsed[0].text)
+    }
 }

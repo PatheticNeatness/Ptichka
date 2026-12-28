@@ -72,17 +72,20 @@ object XWebScripts {
 
             function maybeForwardPayload(opName, bodyText) {
                 if (!bodyText || bodyText.length < 40) return;
-                // Forward any GraphQL/REST payload that actually contains tweets or timeline data
                 var opLower = String(opName || '').toLowerCase();
-                var isInterestingOp =
-                    opLower.indexOf('home') !== -1 ||
-                    opLower.indexOf('timeline') !== -1 ||
-                    opLower.indexOf('tweet') !== -1 ||
-                    opLower.indexOf('search') !== -1 ||
-                    opLower.indexOf('following') !== -1 ||
-                    opLower.indexOf('adaptive') !== -1;
+                // Only forward genuine timeline, thread, and search payloads so sidebar/profile/viewer
+                // stub objects never pollute the Home feed.
+                var isFeedOp =
+                    opLower === 'hometimeline' ||
+                    opLower === 'homelatesttimeline' ||
+                    opLower === 'searchtimeline' ||
+                    opLower === 'tweetdetail' ||
+                    opLower === 'resttimeline' ||
+                    opLower.indexOf('hometimeline') !== -1 ||
+                    opLower.indexOf('homelatest') !== -1 ||
+                    opLower.indexOf('followingtimeline') !== -1;
 
-                if (isInterestingOp || bodyText.indexOf('"tweet_results"') !== -1) {
+                if (isFeedOp && bodyText.indexOf('"tweet_results"') !== -1) {
                     notifyBridge('onGraphQlPayload', opName || 'Timeline', bodyText);
                 }
             }
@@ -328,6 +331,10 @@ object XWebScripts {
 
                         var socialCtx = art.querySelector('[data-testid="socialContext"]');
                         var repostedBy = socialCtx ? (socialCtx.innerText || '').replace(/reposted/i, '').trim() : '';
+
+                        // Skip empty/skeleton/card-stub DOM articles with no content or promoted ads
+                        if (!text && media.length === 0) continue;
+                        if (art.querySelector('[data-testid="placementTracking"]')) continue;
 
                         results.push({
                             id: id,
@@ -674,18 +681,54 @@ object XWebScripts {
         })();
     """.trimIndent()
 
-    fun switchHomeTabScript(tabLabel: String): String {
+    fun switchHomeTabScript(tabIndex: Int, tabLabel: String): String {
         val safeLabel = JSONObject.quote(tabLabel)
         return """
             (function() {
+                window.scrollTo(0, 0);
+                var targetIdx = $tabIndex;
                 var target = $safeLabel.toLowerCase();
-                var tabs = document.querySelectorAll('[role="tablist"] [role="tab"]');
+                var synonyms = targetIdx === 1
+                    ? ['following', 'подписки', 'siguiendo', 'abonnements', 'folgend', 'seguendo', 'フォロー中']
+                    : ['for you', 'для вас', 'para ti', 'pour vous', 'für dich', 'per te', 'おすすめ'];
+
+                // Prefer the timeline header tablist inside <main> or primaryColumn
+                var containers = [
+                    document.querySelector('[data-testid="primaryColumn"] [role="tablist"]'),
+                    document.querySelector('main [role="tablist"]'),
+                    document.querySelector('[role="tablist"]')
+                ];
+                var tablist = null;
+                for (var c = 0; c < containers.length; c++) {
+                    if (containers[c]) {
+                        tablist = containers[c];
+                        break;
+                    }
+                }
+                if (!tablist) return false;
+
+                var tabs = tablist.querySelectorAll('[role="tab"]');
+                if (!tabs || tabs.length === 0) return false;
+
+                // 1. Try matching by localized label
                 for (var i = 0; i < tabs.length; i++) {
                     var txt = (tabs[i].innerText || '').trim().toLowerCase();
                     if (txt.indexOf(target) !== -1) {
                         tabs[i].click();
                         return true;
                     }
+                    for (var s = 0; s < synonyms.length; s++) {
+                        if (txt.indexOf(synonyms[s]) !== -1) {
+                            tabs[i].click();
+                            return true;
+                        }
+                    }
+                }
+
+                // 2. Fallback to exact tab index (0 = For you, 1 = Following)
+                if (tabs.length > targetIdx) {
+                    tabs[targetIdx].click();
+                    return true;
                 }
                 return false;
             })();

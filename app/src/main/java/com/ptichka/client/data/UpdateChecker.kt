@@ -40,6 +40,21 @@ sealed interface UpdateCheckState {
         val release: AppReleaseInfo
     ) : UpdateCheckState
 
+    data class Downloading(
+        val release: AppReleaseInfo,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : UpdateCheckState {
+        val progress: Float?
+            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else null
+    }
+
+    data class ReadyToInstall(
+        val release: AppReleaseInfo,
+        val apkPath: String,
+        val needsPermissionHint: Boolean = false
+    ) : UpdateCheckState
+
     data class Error(val message: String) : UpdateCheckState
 }
 

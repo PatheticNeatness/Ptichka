@@ -6,10 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ptichka.client.backend.BackendEvent
 import com.ptichka.client.backend.XWebBackend
+import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.DemoFeedData
+import com.ptichka.client.data.InstallLaunchResult
 import com.ptichka.client.data.ThemePreferences
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.data.UpdateChecker
+import com.ptichka.client.data.UpdateInstaller
 import com.ptichka.client.model.AppTab
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class PtichkaUiState(
     val themeSettings: ThemeSettings = ThemeSettings(),
@@ -64,37 +68,48 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
-    // Local optimistic overlay map (likes/retweets/local demo posts)
+    private val selectedFeedTabFlow = MutableStateFlow(FeedTab.FOR_YOU)
     private val localLikesOverride = MutableStateFlow<Map<String, Pair<Boolean, Int>>>(emptyMap())
     private val localRetweetsOverride = MutableStateFlow<Map<String, Pair<Boolean, Int>>>(emptyMap())
     private val localDemoPosts = MutableStateFlow<List<Tweet>>(emptyList())
 
     init {
-        // Initialize WebView early and check existing X cookies
         val signedIn = backend.checkAuthCookies()
         if (signedIn) {
             backend.loadHome(forceReload = true)
         }
 
-        // Observe backend streams and merge with local optimistic state
+        // Separate For You & Following streams + optimistic overlay
+        val rawHomeFeedFlow = combine(
+            backend.status,
+            selectedFeedTabFlow,
+            backend.forYouTweets,
+            backend.followingTweets,
+            localDemoPosts
+        ) { status, tab, forYou, following, extraPosts ->
+            val baseList = if (status.isDemoMode) {
+                val samples = DemoFeedData.sampleTweets()
+                val tabSamples = if (tab == FeedTab.FOLLOWING) samples.reversed() else samples
+                extraPosts + tabSamples
+            } else {
+                val activeList = if (tab == FeedTab.FOLLOWING) following else forYou
+                extraPosts + activeList
+            }
+            Triple(status, tab, baseList)
+        }
+
         viewModelScope.launch {
             combine(
-                backend.status,
-                backend.homeTweets,
+                rawHomeFeedFlow,
                 localLikesOverride,
-                localRetweetsOverride,
-                localDemoPosts
-            ) { status, realTweets, likeMap, rtMap, extraPosts ->
-                val baseList = if (status.isDemoMode) {
-                    extraPosts + DemoFeedData.sampleTweets()
-                } else {
-                    extraPosts + realTweets
-                }
-                Pair(status, baseList.map { applyOptimistic(it, likeMap, rtMap) })
-            }.collect { (status, mergedHome) ->
+                localRetweetsOverride
+            ) { (status, tab, baseList), likeMap, rtMap ->
+                Triple(status, tab, baseList.map { applyOptimistic(it, likeMap, rtMap) })
+            }.collect { (status, tab, mergedHome) ->
                 _uiState.update { state ->
                     state.copy(
                         backendStatus = status,
+                        selectedFeedTab = tab,
                         homeTweets = mergedHome,
                         isRefreshing = if (!status.isLoading) false else state.isRefreshing
                     )
@@ -207,6 +222,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         localLikesOverride.value = emptyMap()
         localRetweetsOverride.value = emptyMap()
         localDemoPosts.value = emptyList()
+        selectedFeedTabFlow.value = FeedTab.FOR_YOU
         backend.signOut()
         _uiState.update {
             it.copy(
@@ -214,7 +230,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 selectedDetailTweet = null,
                 composerRequest = null,
                 mediaViewer = null,
-                selectedAppTab = AppTab.HOME
+                selectedAppTab = AppTab.HOME,
+                selectedFeedTab = FeedTab.FOR_YOU
             )
         }
         _snackbarMessages.tryEmit("Signed out of X")
@@ -232,7 +249,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectFeedTab(tab: FeedTab) {
-        if (_uiState.value.selectedFeedTab == tab) return
+        if (selectedFeedTabFlow.value == tab) return
+        selectedFeedTabFlow.value = tab
         _uiState.update { it.copy(selectedFeedTab = tab) }
         if (!_uiState.value.backendStatus.isDemoMode && _uiState.value.backendStatus.isSignedIn) {
             backend.switchFeedTab(tab)
@@ -312,7 +330,6 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         localLikesOverride.update { it + (tweet.id to (nextLiked to nextCount)) }
 
         if (_uiState.value.backendStatus.isDemoMode) {
-            // Update selected detail immediately if open
             _uiState.update { state ->
                 if (state.selectedDetailTweet?.id == tweet.id) {
                     state.copy(selectedDetailTweet = tweet.copy(isLiked = nextLiked, likeCount = nextCount))
@@ -403,7 +420,6 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        // Live X Web Backend submission
         when (request) {
             ComposerRequest.NewPost -> backend.publishTweet(text = clean)
             is ComposerRequest.Quote -> backend.publishTweet(
@@ -438,14 +454,15 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(mediaViewer = null) }
     }
 
-    // ---- Settings, Theme & Updates ----
+    // ---- Settings, Theme & In-App Updates ----
 
     fun setShowSettingsSheet(show: Boolean) {
         _uiState.update { it.copy(showSettingsSheet = show) }
     }
 
     fun checkForUpdates() {
-        if (_uiState.value.updateCheckState is UpdateCheckState.Checking) return
+        val current = _uiState.value.updateCheckState
+        if (current is UpdateCheckState.Checking || current is UpdateCheckState.Downloading) return
         _uiState.update { it.copy(updateCheckState = UpdateCheckState.Checking) }
         viewModelScope.launch {
             val result = UpdateChecker.checkForUpdates()
@@ -461,6 +478,88 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                     _snackbarMessages.tryEmit("Update check failed: ${result.message}")
                 }
                 else -> Unit
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: AppReleaseInfo) {
+        if (_uiState.value.updateCheckState is UpdateCheckState.Downloading) return
+        _uiState.update {
+            it.copy(
+                updateCheckState = UpdateCheckState.Downloading(
+                    release = release,
+                    downloadedBytes = 0L,
+                    totalBytes = release.apkSizeBytes ?: -1L
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val result = UpdateInstaller.downloadApk(
+                context = getApplication(),
+                release = release
+            ) { downloaded, total ->
+                _uiState.update {
+                    it.copy(
+                        updateCheckState = UpdateCheckState.Downloading(
+                            release = release,
+                            downloadedBytes = downloaded,
+                            totalBytes = total
+                        )
+                    )
+                }
+            }
+
+            result.fold(
+                onSuccess = { apkFile ->
+                    launchInstallerFor(release, apkFile)
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Download failed"
+                    _uiState.update { it.copy(updateCheckState = UpdateCheckState.Error(msg)) }
+                    _snackbarMessages.tryEmit("Update download failed: $msg")
+                }
+            )
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val ready = _uiState.value.updateCheckState as? UpdateCheckState.ReadyToInstall ?: return
+        launchInstallerFor(ready.release, File(ready.apkPath))
+    }
+
+    private fun launchInstallerFor(release: AppReleaseInfo, apkFile: File) {
+        when (val launch = UpdateInstaller.launchApkInstall(getApplication(), apkFile)) {
+            InstallLaunchResult.LaunchedInstaller -> {
+                _uiState.update {
+                    it.copy(
+                        updateCheckState = UpdateCheckState.ReadyToInstall(
+                            release = release,
+                            apkPath = apkFile.absolutePath,
+                            needsPermissionHint = false
+                        )
+                    )
+                }
+            }
+
+            InstallLaunchResult.NeedsInstallPermission -> {
+                _uiState.update {
+                    it.copy(
+                        updateCheckState = UpdateCheckState.ReadyToInstall(
+                            release = release,
+                            apkPath = apkFile.absolutePath,
+                            needsPermissionHint = true
+                        )
+                    )
+                }
+                _snackbarMessages.tryEmit("Allow installing updates from Ptichka, then tap Install")
+            }
+
+            is InstallLaunchResult.Failed -> {
+                _uiState.update {
+                    it.copy(updateCheckState = UpdateCheckState.Error(launch.reason))
+                }
+                _snackbarMessages.tryEmit(launch.reason)
             }
         }
     }

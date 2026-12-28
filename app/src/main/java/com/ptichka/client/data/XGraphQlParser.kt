@@ -67,6 +67,8 @@ object XGraphQlParser {
                 )
             }
 
+            if (text.isBlank() && mediaItems.isEmpty()) return@mapNotNull null
+
             Tweet(
                 id = id,
                 author = TweetAuthor(
@@ -98,6 +100,17 @@ object XGraphQlParser {
     ) {
         when (element) {
             is JsonObject -> {
+                // Skip promoted / ad / recommendation entries that don't belong in the organic feed
+                val entryId = element.str("entryId").orEmpty().lowercase()
+                if (entryId.startsWith("promoted-") ||
+                    entryId.startsWith("who-to-follow") ||
+                    entryId.startsWith("cursor-") ||
+                    element.containsKey("promotedMetadata") ||
+                    element.containsKey("tweetPromotedMetadata")
+                ) {
+                    return
+                }
+
                 val tweetResults = element["tweet_results"] as? JsonObject
                 if (tweetResults != null) {
                     val result = tweetResults["result"] as? JsonObject
@@ -175,7 +188,14 @@ object XGraphQlParser {
             legacy = legacy,
             hasMedia = media.isNotEmpty(),
             hasQuote = quotedTweet != null
-        )
+        ).ifBlank {
+            extractCardFallbackText(tweetObj)
+        }
+
+        // Drop empty/stub tweets that have no text, no media, and no quoted tweet
+        if (cleanedText.isBlank() && media.isEmpty() && quotedTweet == null) {
+            return null
+        }
 
         val createdAt = legacy.str("created_at").orEmpty()
         val viewsCount = tweetObj.obj("views")?.str("count")?.toLongOrNull()
@@ -199,6 +219,34 @@ object XGraphQlParser {
             replyingTo = legacy.str("in_reply_to_screen_name"),
             permalink = "https://x.com/${author.handle}/status/$id"
         )
+    }
+
+    private fun extractCardFallbackText(tweetObj: JsonObject): String {
+        val articleTitle = tweetObj.obj("article")
+            ?.obj("article_results")
+            ?.obj("result")
+            ?.str("title")
+        if (!articleTitle.isNullOrBlank()) return articleTitle
+
+        val bindingValues = tweetObj.obj("card")
+            ?.obj("legacy")
+            ?.arr("binding_values")
+            ?: return ""
+
+        var title = ""
+        var description = ""
+        for (el in bindingValues) {
+            val item = el as? JsonObject ?: continue
+            val key = item.str("key").orEmpty()
+            val strVal = item.obj("value")?.str("string_value").orEmpty()
+            if (key == "title" && strVal.isNotBlank()) title = strVal
+            if (key == "description" && strVal.isNotBlank()) description = strVal
+        }
+        return when {
+            title.isNotBlank() && description.isNotBlank() -> "$title — $description"
+            title.isNotBlank() -> title
+            else -> description
+        }
     }
 
     private fun extractAuthor(tweetObj: JsonObject): TweetAuthor {

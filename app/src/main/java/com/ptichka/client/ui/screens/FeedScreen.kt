@@ -1,20 +1,32 @@
 package com.ptichka.client.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
@@ -32,19 +44,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.FeedTab
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.ui.components.TweetCard
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -53,6 +73,8 @@ fun FeedScreen(
     selectedFeedTab: FeedTab,
     backendStatus: BackendStatus,
     isRefreshing: Boolean,
+    chromeVisible: Boolean,
+    onChromeVisibilityChanged: (Boolean) -> Unit,
     onSelectFeedTab: (FeedTab) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -69,79 +91,53 @@ fun FeedScreen(
     modifier: Modifier = Modifier
 ) {
     val pullState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
-        // Expressive header bar
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Ptichka",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                val subtitle = when {
-                    backendStatus.isDemoMode -> "Demo Preview · Tap Sign in for live X"
-                    !backendStatus.activeUserHandle.isNullOrBlank() -> "@${backendStatus.activeUserHandle} · ${backendStatus.lastSyncMessage}"
-                    else -> backendStatus.lastSyncMessage
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+    // Scroll back to top smoothly when switching between For you and Following
+    LaunchedEffect(selectedFeedTab) {
+        onChromeVisibilityChanged(true)
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    // Hide top & bottom bars while actively scrolling; return smoothly once scrolling stops
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            if (tweets.isNotEmpty()) {
+                onChromeVisibilityChanged(false)
             }
+        } else {
+            delay(360L)
+            onChromeVisibilityChanged(true)
+        }
+    }
 
-            FilledTonalIconButton(onClick = onOpenSettingsSheet) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Settings & updates")
-            }
-
-            Spacer(Modifier.width(6.dp))
-
-            if (backendStatus.isDemoMode) {
-                FilledTonalIconButton(onClick = onSignInClick) {
-                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = "Sign in with X")
+    val hideOnDragConnection = remember(tweets.size) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && tweets.isNotEmpty()) {
+                    if (available.y < -6f || (available.y > 6f && listState.firstVisibleItemIndex > 0)) {
+                        onChromeVisibilityChanged(false)
+                    }
                 }
-            } else {
-                FilledTonalIconButton(onClick = onSignOutClick) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign out")
-                }
+                return Offset.Zero
             }
         }
+    }
 
-        // Expressive ToggleButton feed switcher (For you / Following)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-        ) {
-            FeedTab.entries.forEach { tab ->
-                val checked = selectedFeedTab == tab
-                ToggleButton(
-                    checked = checked,
-                    onCheckedChange = { if (it) onSelectFeedTab(tab) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-        }
+    val bg = MaterialTheme.colorScheme.background
+    val topBarGradient = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.00f to bg,
+            0.74f to bg.copy(alpha = 0.96f),
+            0.88f to bg.copy(alpha = 0.60f),
+            1.00f to Color.Transparent
+        )
+    )
 
-        Spacer(Modifier.height(6.dp))
-
+    Box(modifier = modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = onRefresh,
@@ -150,29 +146,34 @@ fun FeedScreen(
                 PullToRefreshDefaults.LoadingIndicator(
                     state = pullState,
                     isRefreshing = isRefreshing,
-                    modifier = Modifier.align(Alignment.TopCenter)
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = statusBarTop + 124.dp)
                 )
             },
             modifier = Modifier
                 .fillMaxSize()
-                .weight(1f)
+                .nestedScroll(hideOnDragConnection)
         ) {
             if (tweets.isEmpty()) {
                 EmptyOrSyncingFeedState(
                     isLoading = backendStatus.isLoading,
+                    feedTab = selectedFeedTab,
                     statusMessage = backendStatus.lastSyncMessage,
                     currentUrl = backendStatus.currentUrl,
                     capturedOps = backendStatus.capturedGraphQlOps,
                     onRefresh = onRefresh,
-                    onOpenWebBackend = onOpenWebBackend
+                    onOpenWebBackend = onOpenWebBackend,
+                    modifier = Modifier.padding(top = statusBarTop + 112.dp)
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(
                         start = 14.dp,
                         end = 14.dp,
-                        top = 6.dp,
-                        bottom = 112.dp
+                        top = statusBarTop + 134.dp,
+                        bottom = 114.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -213,6 +214,100 @@ fun FeedScreen(
                 }
             }
         }
+
+        // Floating Expressive Top Bar with bottom gradient into transparency
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) { -it } + fadeIn(),
+            exit = slideOutVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(topBarGradient)
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ptichka",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val subtitle = when {
+                            backendStatus.isDemoMode -> "Demo Preview · Tap Sign in for live X"
+                            !backendStatus.activeUserHandle.isNullOrBlank() -> "@${backendStatus.activeUserHandle} · ${backendStatus.lastSyncMessage}"
+                            else -> backendStatus.lastSyncMessage
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+
+                    FilledTonalIconButton(onClick = onOpenSettingsSheet) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings & updates")
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    if (backendStatus.isDemoMode) {
+                        FilledTonalIconButton(onClick = onSignInClick) {
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = "Sign in with X")
+                        }
+                    } else {
+                        FilledTonalIconButton(onClick = onSignOutClick) {
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign out")
+                        }
+                    }
+                }
+
+                // Expressive ToggleButton feed switcher (For you / Following)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    FeedTab.entries.forEach { tab ->
+                        val checked = selectedFeedTab == tab
+                        ToggleButton(
+                            checked = checked,
+                            onCheckedChange = { if (it) onSelectFeedTab(tab) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+
+                // Soft transparent fade apron below the top bar
+                Spacer(Modifier.height(22.dp))
+            }
+        }
     }
 }
 
@@ -220,15 +315,17 @@ fun FeedScreen(
 @Composable
 private fun EmptyOrSyncingFeedState(
     isLoading: Boolean,
+    feedTab: FeedTab,
     statusMessage: String,
     currentUrl: String,
     capturedOps: Int,
     onRefresh: () -> Unit,
-    onOpenWebBackend: () -> Unit
+    onOpenWebBackend: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .padding(28.dp)
     ) {
@@ -244,7 +341,7 @@ private fun EmptyOrSyncingFeedState(
                 ContainedLoadingIndicator()
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    text = if (isLoading) "Syncing your X timeline…" else "Waiting for X web feed",
+                    text = if (isLoading) "Syncing ${feedTab.label}…" else "Waiting for ${feedTab.label} feed",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
