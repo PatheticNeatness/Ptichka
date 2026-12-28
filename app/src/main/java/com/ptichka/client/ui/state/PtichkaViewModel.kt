@@ -516,6 +516,19 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         backend.loadMoreReplies()
     }
 
+    fun openTweetInWebBackend(tweet: Tweet) {
+        backend.openTweetInWebView(tweet)
+        _uiState.update {
+            it.copy(
+                selectedDetailTweet = null,
+                detailAncestors = emptyList(),
+                detailThreadContinuations = emptyList(),
+                detailReplies = emptyList(),
+                selectedAppTab = AppTab.WEB_BACKEND
+            )
+        }
+    }
+
     fun openQuotedTweet(quoted: QuotedTweet) {
         if (quoted.id.isBlank()) {
             openUserProfile(quoted.author)

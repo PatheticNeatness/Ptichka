@@ -15,6 +15,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.ptichka.client.data.FxTwitterFallback
 import com.ptichka.client.data.XGraphQlParser
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.CurrentUserProfile
@@ -221,9 +222,13 @@ class XWebBackend(private val appContext: Context) {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
+                    val stillWaitingForDetailReplies = url != null &&
+                        url.contains("/status/") &&
+                        activeDetailTweetId != null &&
+                        _detailTweets.value.size <= 1
                     _status.update {
                         it.copy(
-                            isLoading = false,
+                            isLoading = stillWaitingForDetailReplies,
                             currentUrl = url ?: it.currentUrl
                         )
                     }
@@ -245,18 +250,11 @@ class XWebBackend(private val appContext: Context) {
                     } else if (url != null && url.contains("/status/")) {
                         scheduleDomScrapes(view)
                         view.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
-                        activeDetailTweetId?.let { tid ->
-                            val meta = capturedReqMeta["TweetDetail"]
-                            view.evaluateJavascript(
-                                XWebScripts.fetchTweetDetailDirectScript(
-                                    tweetId = tid,
-                                    fallbackQueryId = meta?.queryId.orEmpty(),
-                                    featuresJson = meta?.features.orEmpty(),
-                                    fieldTogglesJson = meta?.fieldToggles.orEmpty()
-                                ),
-                                null
-                            )
-                        }
+                        mainHandler.postDelayed({
+                            if (activeDetailTweetId != null && _status.value.isLoading) {
+                                _status.update { it.copy(isLoading = false) }
+                            }
+                        }, 7000L)
                     } else if (url != null && activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true)) {
                         scheduleProfileScrapes(view)
                     } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search"))) {
@@ -487,42 +485,81 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
+    private fun canonicalStatusUrl(tweet: Tweet): String {
+        val cleanHandle = tweet.author.handle.trim().removePrefix("@").ifBlank { "i" }
+        return "https://x.com/$cleanHandle/status/${tweet.id}"
+    }
+
     fun loadTweetDetail(tweet: Tweet) {
+        val statusUrl = canonicalStatusUrl(tweet)
         activeDetailTweetId = tweet.id
-        activeDetailTweetUrl = tweet.statusUrl
+        activeDetailTweetUrl = statusUrl
         detailUrlFallbackTriggered = false
         activeProfileHandle = null
         timelineCursors.remove("TweetDetail")
         _detailTweets.value = listOf(tweet)
+
+        // 1. Instant parallel hydration of exact counts, media, quote & parent thread chain
+        scope.launch {
+            val fxChain = FxTwitterFallback.fetchTweetWithParentChain(tweet.author.handle, tweet.id)
+            if (fxChain.isNotEmpty() && activeDetailTweetId == tweet.id) {
+                _detailTweets.update { existing -> mergeDetailWithChain(existing, fxChain, tweet.id) }
+            }
+        }
+
         mainHandler.post {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading thread & replies…") }
-            val meta = capturedReqMeta["TweetDetail"]
             val curUrl = wv.url.orEmpty()
             val onXOrigin = curUrl.startsWith("https://x.com") || curUrl.startsWith("https://twitter.com")
 
             if (onXOrigin) {
-                // 1. Run direct TweetDetail GraphQL WITHOUT immediately aborting it via loadUrl!
+                // 2. Navigate inside X's live SPA first so X's own x-client-transaction-id signs TweetDetail!
                 wv.evaluateJavascript(
-                    XWebScripts.fetchTweetDetailDirectScript(
-                        tweetId = tweet.id,
-                        fallbackQueryId = meta?.queryId.orEmpty(),
-                        featuresJson = meta?.features.orEmpty(),
-                        fieldTogglesJson = meta?.fieldToggles.orEmpty()
-                    ),
-                    null
-                )
-                // 2. Only fall back to full WebView navigation if direct fetch fails or yields nothing in 1.7s
-                mainHandler.postDelayed({
-                    if (activeDetailTweetId == tweet.id &&
-                        _detailTweets.value.size <= 1 &&
-                        !detailUrlFallbackTriggered
-                    ) {
-                        triggerDetailUrlFallback(tweet.id, tweet.statusUrl)
+                    XWebScripts.navigateToTweetInSpaScript(tweet.id, tweet.author.handle)
+                ) { navResult ->
+                    val cleanRes = navResult?.trim('"')
+                    if (cleanRes == "clicked" || cleanRes == "pushed") {
+                        mainHandler.postDelayed({
+                            if (activeDetailTweetId == tweet.id) {
+                                wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                                scheduleDomScrapes(wv)
+                            }
+                        }, 900L)
                     }
-                }, 1700L)
+                    // 3. Fall back to full status URL load if SPA didn't populate replies within 2.4s
+                    mainHandler.postDelayed({
+                        if (activeDetailTweetId == tweet.id && !detailUrlFallbackTriggered) {
+                            val currentUrlNow = wv.url.orEmpty()
+                            val hasReplies = _detailTweets.value.any {
+                                it.id != tweet.id && it.id != tweet.inReplyToTweetId
+                            }
+                            if (!hasReplies && !currentUrlNow.contains("/status/${tweet.id}")) {
+                                triggerDetailUrlFallback(tweet.id, statusUrl)
+                            } else if (!hasReplies) {
+                                wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                                scheduleDomScrapes(wv)
+                                mainHandler.postDelayed({
+                                    if (activeDetailTweetId == tweet.id && _status.value.isLoading) {
+                                        _status.update { it.copy(isLoading = false) }
+                                    }
+                                }, 4500L)
+                            }
+                        }
+                    }, 2400L)
+                }
             } else {
-                triggerDetailUrlFallback(tweet.id, tweet.statusUrl)
+                triggerDetailUrlFallback(tweet.id, statusUrl)
+            }
+        }
+    }
+
+    fun openTweetInWebView(tweet: Tweet) {
+        val url = canonicalStatusUrl(tweet)
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            if (wv.url.orEmpty() != url) {
+                wv.loadUrl(url)
             }
         }
     }
@@ -554,29 +591,25 @@ class XWebBackend(private val appContext: Context) {
         val tid = activeDetailTweetId
         mainHandler.post {
             val wv = getOrCreateWebView()
-            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading more replies…") }
-            val meta = capturedReqMeta["TweetDetail"]
-            val cursor = timelineCursors["TweetDetail"].orEmpty()
-            if (tid != null && cursor.isNotBlank()) {
-                wv.evaluateJavascript(
-                    XWebScripts.fetchTweetDetailDirectScript(
-                        tweetId = tid,
-                        fallbackQueryId = meta?.queryId.orEmpty(),
-                        featuresJson = meta?.features.orEmpty(),
-                        fieldTogglesJson = meta?.fieldToggles.orEmpty(),
-                        cursor = cursor
-                    ),
-                    null
-                )
-            } else if (tid != null && !detailUrlFallbackTriggered && activeDetailTweetUrl.isNotBlank()) {
-                triggerDetailUrlFallback(tid, activeDetailTweetUrl)
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading replies…") }
+            val curUrl = wv.url.orEmpty()
+            if (tid != null && !curUrl.contains("/status/$tid") && activeDetailTweetUrl.isNotBlank()) {
+                detailUrlFallbackTriggered = true
+                wv.loadUrl(activeDetailTweetUrl)
+                mainHandler.postDelayed({
+                    if (activeDetailTweetId == tid) {
+                        wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                        scheduleDomScrapes(wv)
+                    }
+                }, 1400L)
             } else {
+                wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
                 wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
                 scheduleDomScrapes(wv)
             }
             mainHandler.postDelayed({
                 _status.update { it.copy(isLoading = false) }
-            }, 2600L)
+            }, 3500L)
         }
     }
 
@@ -1063,10 +1096,15 @@ class XWebBackend(private val appContext: Context) {
                             it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} search posts")
                         }
                     }
-                    url.contains("/status/") || activeDetailTweetId != null -> {
-                        _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
-                        _status.update {
-                            it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} thread posts")
+                    url.contains("/status/") -> {
+                        if (activeDetailTweetId != null) {
+                            _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                            _status.update {
+                                it.copy(
+                                    isLoading = false,
+                                    lastSyncMessage = "Loaded ${_detailTweets.value.size} posts in thread"
+                                )
+                            }
                         }
                     }
                     activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true) -> {
@@ -1294,11 +1332,63 @@ class XWebBackend(private val appContext: Context) {
         }
         for (t in incoming) {
             val prev = map[t.id]
-            map[t.id] = if (prev != null && prev.media.size > t.media.size) {
-                t.copy(media = prev.media)
+            map[t.id] = if (prev != null) {
+                t.copy(
+                    media = if (prev.media.size > t.media.size) prev.media else t.media,
+                    quotedTweet = t.quotedTweet ?: prev.quotedTweet,
+                    inReplyToTweetId = t.inReplyToTweetId ?: prev.inReplyToTweetId,
+                    conversationId = t.conversationId ?: prev.conversationId,
+                    replyingTo = t.replyingTo ?: prev.replyingTo,
+                    likeCount = maxOf(prev.likeCount, t.likeCount),
+                    retweetCount = maxOf(prev.retweetCount, t.retweetCount),
+                    replyCount = maxOf(prev.replyCount, t.replyCount),
+                    quoteCount = maxOf(prev.quoteCount, t.quoteCount),
+                    viewCount = t.viewCount ?: prev.viewCount
+                )
             } else {
                 t
             }
+        }
+        return map.values.toList()
+    }
+
+    private fun mergeDetailWithChain(
+        existing: List<Tweet>,
+        fxChain: List<Tweet>,
+        focalId: String
+    ): List<Tweet> {
+        val existingById = existing.associateBy { it.id }
+        val map = LinkedHashMap<String, Tweet>()
+        // Put parent chain tweets FIRST so chronological ancestor order is preserved
+        for (fx in fxChain) {
+            val prev = existingById[fx.id]
+            map[fx.id] = if (prev != null) {
+                prev.copy(
+                    text = if (fx.text.length > prev.text.length) fx.text else prev.text,
+                    lang = prev.lang.ifBlank { fx.lang },
+                    likeCount = maxOf(prev.likeCount, fx.likeCount),
+                    retweetCount = maxOf(prev.retweetCount, fx.retweetCount),
+                    replyCount = maxOf(prev.replyCount, fx.replyCount),
+                    quoteCount = maxOf(prev.quoteCount, fx.quoteCount),
+                    viewCount = prev.viewCount ?: fx.viewCount,
+                    media = if (prev.media.isEmpty() && fx.media.isNotEmpty()) fx.media else prev.media,
+                    quotedTweet = prev.quotedTweet ?: fx.quotedTweet,
+                    replyingTo = prev.replyingTo ?: fx.replyingTo,
+                    inReplyToTweetId = prev.inReplyToTweetId ?: fx.inReplyToTweetId,
+                    conversationId = prev.conversationId ?: fx.conversationId
+                )
+            } else {
+                fx
+            }
+        }
+        for (t in existing) {
+            if (!map.containsKey(t.id)) {
+                map[t.id] = t
+            }
+        }
+        // Keep focal tweet present even if fxChain somehow differed
+        if (!map.containsKey(focalId) && existingById.containsKey(focalId)) {
+            map[focalId] = existingById.getValue(focalId)
         }
         return map.values.toList()
     }
@@ -1316,11 +1406,15 @@ class XWebBackend(private val appContext: Context) {
                 map[t.id] = prev.copy(
                     media = if (prev.media.isEmpty() && t.media.isNotEmpty()) t.media else prev.media,
                     quotedTweet = prev.quotedTweet ?: t.quotedTweet,
+                    replyingTo = prev.replyingTo ?: t.replyingTo,
                     inReplyToTweetId = prev.inReplyToTweetId ?: t.inReplyToTweetId,
                     conversationId = prev.conversationId ?: t.conversationId,
-                    likeCount = if (prev.likeCount == 0 && t.likeCount > 0) t.likeCount else prev.likeCount,
-                    retweetCount = if (prev.retweetCount == 0 && t.retweetCount > 0) t.retweetCount else prev.retweetCount,
-                    replyCount = if (prev.replyCount == 0 && t.replyCount > 0) t.replyCount else prev.replyCount
+                    lang = prev.lang.ifBlank { t.lang },
+                    likeCount = maxOf(prev.likeCount, t.likeCount),
+                    retweetCount = maxOf(prev.retweetCount, t.retweetCount),
+                    replyCount = maxOf(prev.replyCount, t.replyCount),
+                    quoteCount = maxOf(prev.quoteCount, t.quoteCount),
+                    viewCount = prev.viewCount ?: t.viewCount
                 )
             }
         }
@@ -1335,9 +1429,25 @@ class XWebBackend(private val appContext: Context) {
             val d = domById[t.id] ?: return@map t
             val nextMedia = if (t.media.isEmpty() && d.media.isNotEmpty()) d.media else t.media
             val nextQuote = t.quotedTweet ?: d.quotedTweet
-            if (nextMedia !== t.media || nextQuote !== t.quotedTweet) {
+            val nextLikes = maxOf(t.likeCount, d.likeCount)
+            val nextReplies = maxOf(t.replyCount, d.replyCount)
+            val nextRts = maxOf(t.retweetCount, d.retweetCount)
+            val nextParent = t.inReplyToTweetId ?: d.inReplyToTweetId
+            val nextConv = t.conversationId ?: d.conversationId
+            if (nextMedia !== t.media || nextQuote !== t.quotedTweet ||
+                nextLikes != t.likeCount || nextReplies != t.replyCount ||
+                nextRts != t.retweetCount || nextParent != t.inReplyToTweetId || nextConv != t.conversationId
+            ) {
                 changed = true
-                t.copy(media = nextMedia, quotedTweet = nextQuote)
+                t.copy(
+                    media = nextMedia,
+                    quotedTweet = nextQuote,
+                    likeCount = nextLikes,
+                    replyCount = nextReplies,
+                    retweetCount = nextRts,
+                    inReplyToTweetId = nextParent,
+                    conversationId = nextConv
+                )
             } else {
                 t
             }

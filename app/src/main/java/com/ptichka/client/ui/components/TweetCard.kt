@@ -72,6 +72,7 @@ import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -476,10 +477,10 @@ fun TweetCard(
 
             Spacer(Modifier.height(12.dp))
 
-            // Expressive Pill Action Bar
+            // Expressive Pill Action Bar (compact spacing so all counts stay visible on every screen)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ExpressiveActionPill(
@@ -493,13 +494,13 @@ fun TweetCard(
                 )
 
                 ExpressiveActionPill(
-                    icon = Icons.Rounded.FormatQuote,
-                    label = if (tweet.quoteCount > 0) formatCompactCount(tweet.quoteCount) else "Quote",
-                    contentDescription = "Quote post",
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    label = formatCompactCount(tweet.replyCount),
+                    contentDescription = "Reply",
                     active = false,
                     activeContainer = MaterialTheme.colorScheme.primaryContainer,
                     activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onClick = onQuoteClick
+                    onClick = onReplyClick
                 )
 
                 ExpressiveActionPill(
@@ -513,13 +514,13 @@ fun TweetCard(
                 )
 
                 ExpressiveActionPill(
-                    icon = Icons.Outlined.ChatBubbleOutline,
-                    label = formatCompactCount(tweet.replyCount),
-                    contentDescription = "Reply",
+                    icon = Icons.Rounded.FormatQuote,
+                    label = if (tweet.quoteCount > 0) formatCompactCount(tweet.quoteCount) else "",
+                    contentDescription = "Quote post",
                     active = false,
                     activeContainer = MaterialTheme.colorScheme.primaryContainer,
                     activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onClick = onReplyClick
+                    onClick = onQuoteClick
                 )
 
                 Spacer(Modifier.weight(1f))
@@ -529,7 +530,9 @@ fun TweetCard(
                         Text(
                             text = formatCompactCount(views.toInt()),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -788,7 +791,7 @@ private fun ExpressiveActionPill(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Icon(
                 imageVector = icon,
@@ -798,12 +801,14 @@ private fun ExpressiveActionPill(
                     .scale(iconScale)
             )
             if (label.isNotBlank()) {
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
-                    )
+                    ),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -830,9 +835,9 @@ fun formatTweetText(text: String, highlightColor: Color): AnnotatedString {
 fun formatCompactCount(count: Int): String = when {
     count <= 0 -> ""
     count < 1_000 -> count.toString()
-    count < 10_000 -> String.format("%.1fK", count / 1_000f).removeSuffix(".0K").let {
+    count < 10_000 -> String.format(Locale.US, "%.1fK", count / 1_000f).removeSuffix(".0K").let {
         if (it.endsWith("K")) it else "${it}K"
     }
     count < 1_000_000 -> "${count / 1_000}K"
-    else -> String.format("%.1fM", count / 1_000_000f)
+    else -> String.format(Locale.US, "%.1fM", count / 1_000_000f)
 }

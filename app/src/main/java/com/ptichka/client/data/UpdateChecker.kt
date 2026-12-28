@@ -243,7 +243,7 @@ object UpdateChecker {
      */
     fun formatChangelogLines(rawChangelog: String): List<String> {
         if (rawChangelog.isBlank()) return emptyList()
-        return rawChangelog
+        val formatted = rawChangelog
             .replace("\r\n", "\n")
             .lineSequence()
             .map { it.trim() }
@@ -276,6 +276,10 @@ object UpdateChecker {
             }
             .filter { it.isNotBlank() }
             .toList()
+        return formatted.ifEmpty {
+            listOf(rawChangelog.trim().removePrefix("###").removePrefix("##").removePrefix("#").trim())
+                .filter { it.isNotBlank() }
+        }
     }
 
     fun formatReleaseDate(isoDate: String): String {

@@ -216,6 +216,7 @@ private fun PtichkaRoot(
                         onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
                         onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
                         onOpenReplyDetail = viewModel::openTweetDetail,
+                        onOpenInXWeb = viewModel::openTweetInWebBackend,
                         onFeedback = viewModel::showMessage
                     )
                 } else if (isViewingExternalProfile && viewedProfile != null) {

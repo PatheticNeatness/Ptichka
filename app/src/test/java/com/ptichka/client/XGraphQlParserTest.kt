@@ -1,5 +1,6 @@
 package com.ptichka.client
 
+import com.ptichka.client.data.FxTwitterFallback
 import com.ptichka.client.data.XGraphQlParser
 import com.ptichka.client.model.MediaType
 import org.junit.Assert.assertEquals
@@ -623,5 +624,47 @@ class XGraphQlParserTest {
         assertEquals(1, tweets.size)
         assertEquals(1, tweets.first().media.size)
         assertEquals("https://pbs.twimg.com/card_img/12345/card.jpg", tweets.first().media.first().mediaUrl)
+    }
+
+    @Test
+    fun parsesFxTwitterFallbackTweetWithParentChainAndCounts() {
+        val fxJson = """
+            {
+              "code": 200,
+              "message": "OK",
+              "tweet": {
+                "id": "2137431855029010824",
+                "text": "He built working exploits for the TP-Link Archer C20 and ASUS RT-AX53U.",
+                "author": {
+                  "id": "1831435289341894656",
+                  "name": "International Cyber Digest",
+                  "screen_name": "IntCyberDigest",
+                  "avatar_url": "https://pbs.twimg.com/profile_images/1831435438562615296/imkSFey2_200x200.jpg",
+                  "verification": { "verified": true }
+                },
+                "replies": 14,
+                "retweets": 87,
+                "likes": 532,
+                "quotes": 9,
+                "views": 18400,
+                "created_at": "Mon Dec 28 06:14:00 +0000 2026",
+                "lang": "en",
+                "replying_to": "IntCyberDigest",
+                "replying_to_status": "2137431854177530107"
+              }
+            }
+        """.trimIndent()
+
+        val parsed = FxTwitterFallback.parseFxTweetJson(fxJson)
+        assertNotNull(parsed)
+        assertEquals("2137431855029010824", parsed!!.id)
+        assertEquals("IntCyberDigest", parsed.author.handle)
+        assertEquals(532, parsed.likeCount)
+        assertEquals(14, parsed.replyCount)
+        assertEquals(87, parsed.retweetCount)
+        assertEquals(9, parsed.quoteCount)
+        assertEquals(18400L, parsed.viewCount)
+        assertEquals("2137431854177530107", parsed.inReplyToTweetId)
+        assertEquals("IntCyberDigest", parsed.replyingTo)
     }
 }

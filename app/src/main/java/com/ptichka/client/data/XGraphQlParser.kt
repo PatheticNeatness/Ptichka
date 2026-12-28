@@ -167,10 +167,12 @@ object XGraphQlParser {
                 text = text,
                 createdAt = obj.str("createdAt").orEmpty(),
                 relativeTime = obj.str("relativeTime").orEmpty().ifBlank { "now" },
+                lang = obj.str("lang").orEmpty(),
                 likeCount = obj.int("likeCount") ?: 0,
                 retweetCount = obj.int("retweetCount") ?: 0,
                 replyCount = obj.int("replyCount") ?: 0,
                 quoteCount = obj.int("quoteCount") ?: 0,
+                viewCount = obj.long("viewCount")?.takeIf { it > 0L },
                 isLiked = obj.bool("isLiked") == true,
                 isRetweeted = obj.bool("isRetweeted") == true,
                 media = mediaItems,
@@ -214,7 +216,9 @@ object XGraphQlParser {
                 // consecutive self-thread chain posts by the SAME author (e.g. 1/2 -> 2/2),
                 // while filtering out unrelated third-party sub-replies.
                 val entryType = element.str("entryType")
-                if (primaryEntryOnlyForModules && entryType == "TimelineTimelineModule") {
+                val typeName = element.str("__typename")
+                val isModule = entryType == "TimelineTimelineModule" || typeName == "TimelineTimelineModule"
+                if (primaryEntryOnlyForModules && isModule) {
                     val items = element.arr("items") ?: return
                     val moduleCollected = LinkedHashMap<String, Tweet>()
                     for (modItem in items) {

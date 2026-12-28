@@ -207,6 +207,19 @@ object XWebScripts {
                         delete t.grok_share_attachment;
                         delete t.edit_control;
                         delete t.quick_promote_eligibility;
+                        delete t.unmention_data;
+                        delete t.source;
+                        delete t.scopes;
+                        delete t.superFollowsReplyUserResult;
+                        delete t.has_birdwatch_notes;
+                        if (t.core && t.core.user_results && t.core.user_results.result) {
+                            var ur = t.core.user_results.result;
+                            delete ur.professional;
+                            delete ur.affiliates_highlighted_label;
+                            delete ur.highlights_info;
+                            delete ur.business_account;
+                            delete ur.tipjar_settings;
+                        }
                         if (t.article && t.article.article_results && t.article.article_results.result) {
                             var ar = t.article.article_results.result;
                             delete ar.content_state;
@@ -287,7 +300,8 @@ object XWebScripts {
 
                         // Preserve TimelineTimelineModule grouping on Home timelines so self-thread
                         // chains (e.g. 1/2 -> 2/2 by the same author) stay linked while 3rd-party replies filter out.
-                        if (isHomeOp && node.entryType === 'TimelineTimelineModule' && Array.isArray(node.items)) {
+                        var isMod = node.entryType === 'TimelineTimelineModule' || node.__typename === 'TimelineTimelineModule';
+                        if (isHomeOp && isMod && Array.isArray(node.items)) {
                             var modItems = collectModuleTweets(node, 6);
                             if (modItems.length > 0) {
                                 items.push({
@@ -370,17 +384,20 @@ object XWebScripts {
                     onStatusPage = String(window.location ? window.location.pathname : '').indexOf('/status/') !== -1;
                 } catch (e) {}
 
-                if ((isFeedOrThreadOrProfileOp || onStatusPage) && bodyText.indexOf('"tweet_results"') !== -1) {
-                    var forwardOp = opName || (onStatusPage ? 'TweetDetail' : 'Timeline');
-                    // Always compact & stream in slim 10-entry chunks when > 70 KB (also extracts bottom cursor!)
-                    if (bodyText.length > 70000) {
+                var hasThreadPayload = bodyText.indexOf('"threaded_conversation_with_injections') !== -1;
+                var hasHomePayload = bodyText.indexOf('"home_timeline_urt"') !== -1;
+
+                if ((isFeedOrThreadOrProfileOp || onStatusPage || hasThreadPayload || hasHomePayload) && bodyText.indexOf('"tweet_results"') !== -1) {
+                    var forwardOp = hasThreadPayload ? 'TweetDetail' : (opName || (onStatusPage ? 'TweetDetail' : 'Timeline'));
+                    // Always compact & stream in slim 5-entry chunks when > 45 KB so Android Binder never drops a chunk
+                    if (bodyText.length > 45000) {
                         var compacted = compactGraphQlPayload(bodyText, forwardOp);
                         if (compacted) {
                             try {
                                 var obj = JSON.parse(compacted);
                                 var list = obj.entries || [];
-                                for (var idx = 0; idx < list.length; idx += 10) {
-                                    var sliceObj = { entries: list.slice(idx, idx + 10) };
+                                for (var idx = 0; idx < list.length; idx += 5) {
+                                    var sliceObj = { entries: list.slice(idx, idx + 5) };
                                     if (idx === 0 && obj.clearCache) {
                                         sliceObj.type = 'TimelineClearCache';
                                     }
@@ -476,7 +493,10 @@ object XWebScripts {
                     if (typeof body === 'string' && body.length > 2) {
                         captureGraphQlRequest(xhr.__ptichkaUrl || '', xhr.__ptichkaMethod || 'POST', body);
                     }
-                    xhr.addEventListener('load', function() {
+                    function handleXhrDone() {
+                        if (xhr.__ptichkaHandled) return;
+                        if (xhr.readyState !== 4) return;
+                        xhr.__ptichkaHandled = true;
                         try {
                             if (xhr.status < 200 || xhr.status >= 300) return;
                             var rt = xhr.responseType || '';
@@ -493,7 +513,9 @@ object XWebScripts {
                                 }).catch(function() {});
                             }
                         } catch (e) {}
-                    });
+                    }
+                    xhr.addEventListener('load', handleXhrDone);
+                    xhr.addEventListener('readystatechange', handleXhrDone);
                 }
                 return origSend.apply(this, arguments);
             };
@@ -650,32 +672,130 @@ object XWebScripts {
                         var isRetweeted = rtBtn ? rtBtn.getAttribute('data-testid') === 'unretweet' : false;
                         var replyBtn = art.querySelector('[data-testid="reply"]');
 
-                        function parseCount(el) {
-                            if (!el) return 0;
-                            var txt = (el.innerText || '').trim();
-                            if (txt) {
-                                var tm = txt.match(/^([\d,.]+)\s*([KMB])?$/i);
-                                if (tm) {
-                                    var n = parseFloat(tm[1].replace(/,/g, ''));
-                                    if (!isNaN(n)) {
-                                        var mu = (tm[2] || '').toUpperCase();
-                                        if (mu === 'K') n *= 1000;
-                                        else if (mu === 'M') n *= 1000000;
-                                        else if (mu === 'B') n *= 1000000000;
-                                        return Math.round(n);
-                                    }
+                        function parseCountText(raw) {
+                            if (!raw) return 0;
+                            // Normalize non-breaking spaces and spaces separating digit groups ("1 234" -> "1234")
+                            var cleaned = String(raw)
+                                .replace(/[\u00A0\u202F\u2009]/g, ' ')
+                                .replace(/(\d)\s+(?=\d{3}(?:\D|$))/g, '$1')
+                                .trim();
+                            if (!cleaned) return 0;
+
+                            // Match number + optional localized multiplier (K/M/B, Russian тыс/млн/млрд, ES/DE mil/mio, CJK 万/억)
+                            var m = cleaned.match(/(\d+(?:[.,]\d+)?)\s*(тыс\.?|млн\.?|млрд\.?|mil|mio|mrd|万|억|[kmb](?![a-zа-яё]))?/i);
+                            if (!m) return 0;
+                            var numStr = m[1];
+                            var multRaw = (m[2] || '').toLowerCase().replace(/\.$/, '');
+                            // If comma is followed by exactly 3 digits and there is no multiplier, treat comma as thousands separator
+                            if (numStr.indexOf(',') !== -1) {
+                                if (!multRaw && /,\d{3}$/.test(numStr)) {
+                                    numStr = numStr.replace(/,/g, '');
+                                } else {
+                                    numStr = numStr.replace(',', '.');
                                 }
                             }
-                            var label = el.getAttribute('aria-label') || '';
-                            var cm = label.match(/([\d,.]+)\s*([KMB])(?![A-Za-z])/i) || label.match(/([\d,.]+)/);
-                            if (!cm) return 0;
-                            var num = parseFloat(cm[1].replace(/,/g, ''));
+                            var num = parseFloat(numStr);
                             if (isNaN(num)) return 0;
-                            var mult = (cm[2] || '').toUpperCase();
-                            if (mult === 'K') num *= 1000;
-                            else if (mult === 'M') num *= 1000000;
-                            else if (mult === 'B') num *= 1000000000;
+                            if (multRaw === 'k' || multRaw === 'тыс' || multRaw === 'mil') num *= 1000;
+                            else if (multRaw === '万') num *= 10000;
+                            else if (multRaw === 'm' || multRaw === 'млн' || multRaw === 'mio') num *= 1000000;
+                            else if (multRaw === '억') num *= 100000000;
+                            else if (multRaw === 'b' || multRaw === 'млрд' || multRaw === 'mrd') num *= 1000000000;
                             return Math.round(num);
+                        }
+
+                        function parseCount(el) {
+                            if (!el) return 0;
+                            var transitionEl = el.querySelector('[data-testid="app-text-transition-container"]');
+                            if (transitionEl) {
+                                var tVal = parseCountText(transitionEl.innerText || transitionEl.textContent || '');
+                                if (tVal > 0) return tVal;
+                            }
+                            var txt = (el.innerText || el.textContent || '').trim();
+                            if (txt) {
+                                var v = parseCountText(txt);
+                                if (v > 0) return v;
+                            }
+                            var label = el.getAttribute('aria-label') || '';
+                            if (label) {
+                                var lv = parseCountText(label);
+                                if (lv > 0) return lv;
+                            }
+                            return 0;
+                        }
+
+                        // Walk React fiber props on the article node to read exact un-localized counts & thread IDs
+                        function extractReactTweet(articleNode, expectedId) {
+                            try {
+                                var keys = Object.keys(articleNode);
+                                var fiberKey = '';
+                                for (var fk = 0; fk < keys.length; fk++) {
+                                    if (keys[fk].indexOf('__reactFiber$') === 0 || keys[fk].indexOf('__reactInternalInstance$') === 0) {
+                                        fiberKey = keys[fk];
+                                        break;
+                                    }
+                                }
+                                if (!fiberKey) return null;
+                                var node = articleNode[fiberKey];
+                                var depth = 0;
+                                while (node && depth < 22) {
+                                    depth++;
+                                    var props = node.memoizedProps;
+                                    if (props && typeof props === 'object') {
+                                        var candidates = [
+                                            props.tweet,
+                                            props.status,
+                                            props.item && props.item.content && props.item.content.tweet,
+                                            props.entry && props.entry.content && props.entry.content.tweet,
+                                            props.children && props.children.props && props.children.props.tweet
+                                        ];
+                                        for (var ci = 0; ci < candidates.length; ci++) {
+                                            var cand = candidates[ci];
+                                            if (!cand || typeof cand !== 'object') continue;
+                                            var leg = cand.legacy || cand;
+                                            var cid = String(cand.id_str || cand.rest_id || leg.id_str || '');
+                                            if (cid && (!expectedId || cid === expectedId)) {
+                                                var viewsRaw = (cand.views && cand.views.count) || cand.views_count || cand.ext_views && cand.ext_views.count || 0;
+                                                return {
+                                                    likeCount: Number(leg.favorite_count || 0) || 0,
+                                                    replyCount: Number(leg.reply_count || 0) || 0,
+                                                    retweetCount: Number(leg.retweet_count || 0) || 0,
+                                                    quoteCount: Number(leg.quote_count || 0) || 0,
+                                                    viewCount: Number(viewsRaw || 0) || 0,
+                                                    inReplyToTweetId: String(leg.in_reply_to_status_id_str || ''),
+                                                    conversationId: String(leg.conversation_id_str || ''),
+                                                    replyingTo: String(leg.in_reply_to_screen_name || ''),
+                                                    lang: String(leg.lang || '')
+                                                };
+                                            }
+                                        }
+                                    }
+                                    node = node.return;
+                                }
+                            } catch (e) {}
+                            return null;
+                        }
+
+                        var reactData = extractReactTweet(art, id);
+                        var likeCountVal = (reactData && reactData.likeCount > 0) ? reactData.likeCount : parseCount(likeBtn);
+                        var rtCountVal = (reactData && reactData.retweetCount > 0) ? reactData.retweetCount : parseCount(rtBtn);
+                        var replyCountVal = (reactData && reactData.replyCount > 0) ? reactData.replyCount : parseCount(replyBtn);
+                        var quoteCountVal = (reactData && reactData.quoteCount > 0) ? reactData.quoteCount : 0;
+                        var viewCountVal = (reactData && reactData.viewCount > 0) ? reactData.viewCount : 0;
+
+                        // On /status/ focal tweets, X shows likes/reposts/quotes in separate stats links
+                        if (likeCountVal === 0 || rtCountVal === 0) {
+                            var scopeEl = art.parentElement || art;
+                            var likesLink = art.querySelector('a[href$="/likes"]') || scopeEl.querySelector('a[href$="/likes"]');
+                            var rtsLink = art.querySelector('a[href$="/retweets"]') || scopeEl.querySelector('a[href$="/retweets"]');
+                            var quotesLink = art.querySelector('a[href$="/quotes"]') || scopeEl.querySelector('a[href$="/quotes"]');
+                            if (likeCountVal === 0 && likesLink) likeCountVal = parseCount(likesLink);
+                            if (rtCountVal === 0 && rtsLink) rtCountVal = parseCount(rtsLink);
+                            if (quoteCountVal === 0 && quotesLink) quoteCountVal = parseCount(quotesLink);
+                        }
+                        if (viewCountVal === 0) {
+                            var analyticsLink = art.querySelector('a[href$="/analytics"]');
+                            if (analyticsLink) viewCountVal = parseCount(analyticsLink);
                         }
 
                         var media = [];
@@ -767,6 +887,33 @@ object XWebScripts {
                         var socialCtx = art.querySelector('[data-testid="socialContext"]');
                         var repostedBy = socialCtx ? (socialCtx.innerText || '').replace(/reposted/i, '').trim() : '';
 
+                        // Detect visual DOM thread continuation between consecutive articles by the same author
+                        var inReplyToId = (reactData && reactData.inReplyToTweetId) || '';
+                        var convId = (reactData && reactData.conversationId) || '';
+                        var replyingToHandle = (reactData && reactData.replyingTo) || '';
+                        if (!inReplyToId && results.length > 0) {
+                            var prevRes = results[results.length - 1];
+                            var sameAuthorChain = prevRes.handle && prevRes.handle.toLowerCase() === handle.toLowerCase();
+                            if (sameAuthorChain && prevRes.__hasThreadStem) {
+                                inReplyToId = prevRes.id;
+                                convId = prevRes.conversationId || prevRes.id;
+                            }
+                        }
+                        var avatarCol = art.querySelector('[data-testid="Tweet-User-Avatar"]');
+                        var hasThreadStem = false;
+                        if (avatarCol && avatarCol.parentElement) {
+                            var kids = avatarCol.parentElement.children;
+                            if (kids && kids.length >= 2) {
+                                for (var kc = 0; kc < kids.length; kc++) {
+                                    var rect = kids[kc].getBoundingClientRect ? kids[kc].getBoundingClientRect() : null;
+                                    if (rect && rect.width >= 1 && rect.width <= 4 && rect.height >= 12) {
+                                        hasThreadStem = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
                         if (!text && media.length === 0 && !quotedTweet) continue;
                         if (art.querySelector('[data-testid="placementTracking"]')) continue;
 
@@ -778,17 +925,23 @@ object XWebScripts {
                             text: text,
                             createdAt: isoTime,
                             relativeTime: relTime,
-                            likeCount: parseCount(likeBtn),
-                            retweetCount: parseCount(rtBtn),
-                            replyCount: parseCount(replyBtn),
-                            quoteCount: 0,
+                            lang: (reactData && reactData.lang) || '',
+                            likeCount: likeCountVal,
+                            retweetCount: rtCountVal,
+                            replyCount: replyCountVal,
+                            quoteCount: quoteCountVal,
+                            viewCount: viewCountVal,
                             isLiked: isLiked,
                             isRetweeted: isRetweeted,
                             isVerified: !!art.querySelector('[data-testid="icon-verified"]'),
                             media: media,
                             quotedTweet: quotedTweet,
                             repostedBy: repostedBy,
-                            permalink: 'https://x.com' + (statusLink ? statusLink.getAttribute('href') : ('/' + handle + '/status/' + id))
+                            replyingTo: replyingToHandle,
+                            inReplyToTweetId: inReplyToId,
+                            conversationId: convId,
+                            __hasThreadStem: hasThreadStem,
+                            permalink: 'https://x.com/' + handle + '/status/' + id
                         });
                     }
 
@@ -1725,28 +1878,79 @@ object XWebScripts {
         })();
     """.trimIndent()
 
+    fun navigateToTweetInSpaScript(tweetId: String, handle: String): String {
+        val safeId = JSONObject.quote(tweetId)
+        val safePath = JSONObject.quote("/${handle.trim().removePrefix("@").ifBlank { "i" }}/status/$tweetId")
+        return """
+            (function() {
+                try {
+                    var tid = $safeId;
+                    var path = $safePath;
+                    // 1. Prefer clicking the live tweet timestamp link so X's React Router fires a signed TweetDetail
+                    var links = document.querySelectorAll('article[data-testid="tweet"] a[href*="/status/' + tid + '"]');
+                    for (var i = 0; i < links.length; i++) {
+                        var href = links[i].getAttribute('href') || '';
+                        if (/\/status\/\d+$/.test(href)) {
+                            links[i].click();
+                            return 'clicked';
+                        }
+                    }
+                    // 2. Otherwise trigger X's SPA router via History API pushState + popstate
+                    window.history.pushState({}, '', path);
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                    return 'pushed';
+                } catch (e) {
+                    return 'error';
+                }
+            })();
+        """.trimIndent()
+    }
+
     val SCROLL_TO_REPLIES_SCRIPT: String = """
         (function() {
             try {
+                if (window.__ptichkaReplyScrollTimer) {
+                    clearInterval(window.__ptichkaReplyScrollTimer);
+                }
                 var step = 0;
-                var timer = setInterval(function() {
+                window.__ptichkaReplyScrollTimer = setInterval(function() {
                     step++;
+                    if (String(window.location ? window.location.pathname : '').indexOf('/status/') === -1) {
+                        clearInterval(window.__ptichkaReplyScrollTimer);
+                        return;
+                    }
+                    // Click any "Show replies" / "Show more replies" / "Show probable spam" buttons
+                    try {
+                        var buttons = document.querySelectorAll('[data-testid="primaryColumn"] button, [data-testid="primaryColumn"] [role="button"]');
+                        for (var b = 0; b < buttons.length; b++) {
+                            var bt = (buttons[b].innerText || '').trim().toLowerCase();
+                            if (bt === 'show replies' || bt === 'show more replies' || bt === 'show additional replies' ||
+                                bt === 'показать ответы' || bt === 'показать больше ответов' || bt === 'show') {
+                                buttons[b].click();
+                            }
+                        }
+                    } catch (e) {}
+
                     var articles = document.querySelectorAll('article[data-testid="tweet"]');
+                    var docH = Math.max(
+                        document.body ? document.body.scrollHeight : 0,
+                        document.documentElement ? document.documentElement.scrollHeight : 0,
+                        3200
+                    );
                     if (articles.length >= 1) {
-                        var maxScroll = Math.min(Math.max(document.body.scrollHeight, 2600), 3800);
-                        var targetY = Math.min(step * 680, maxScroll);
+                        var targetY = Math.min(step * 620, Math.min(docH, 6200));
                         window.scrollTo(0, targetY);
                         if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
-                        if (articles.length >= 4 || step >= 7) {
-                            clearInterval(timer);
+                        if (articles.length >= 6 || step >= 14) {
+                            clearInterval(window.__ptichkaReplyScrollTimer);
                             setTimeout(function() {
                                 if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
-                            }, 700);
+                            }, 800);
                         }
-                    } else if (step >= 18) {
-                        clearInterval(timer);
+                    } else if (step >= 22) {
+                        clearInterval(window.__ptichkaReplyScrollTimer);
                     }
-                }, 480);
+                }, 550);
             } catch (e) {}
         })();
     """.trimIndent()
