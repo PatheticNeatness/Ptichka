@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.AppTab
+import com.ptichka.client.ui.i18n.LocalAppStrings
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -39,6 +40,7 @@ fun ExpressiveFloatingNavBar(
     onOpenXWebClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -53,19 +55,19 @@ fun ExpressiveFloatingNavBar(
                 NavToolbarIcon(
                     selected = selectedTab == AppTab.HOME,
                     icon = Icons.Rounded.Home,
-                    contentDescription = "Home timeline",
+                    contentDescription = s.navHome,
                     onClick = { onSelectTab(AppTab.HOME) }
                 )
                 NavToolbarIcon(
                     selected = selectedTab == AppTab.SEARCH,
                     icon = Icons.Rounded.Search,
-                    contentDescription = "Search X",
+                    contentDescription = s.navSearch,
                     onClick = { onSelectTab(AppTab.SEARCH) }
                 )
                 NavToolbarIcon(
                     selected = selectedTab == AppTab.MY_PAGE,
                     icon = Icons.Rounded.Person,
-                    contentDescription = "My Page",
+                    contentDescription = s.navMyPage,
                     onClick = { onSelectTab(AppTab.MY_PAGE) }
                 )
             }
@@ -82,7 +84,7 @@ fun ExpressiveFloatingNavBar(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Edit,
-                contentDescription = "New post"
+                contentDescription = s.navNewPost
             )
         }
 
@@ -97,7 +99,7 @@ fun ExpressiveFloatingNavBar(
         ) {
             Icon(
                 imageVector = if (useExternalBrowser) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Public,
-                contentDescription = "Open current page in X Web"
+                contentDescription = s.navOpenXWeb
             )
         }
     }

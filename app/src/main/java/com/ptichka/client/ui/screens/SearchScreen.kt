@@ -56,6 +56,7 @@ import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.TweetCard
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -86,6 +87,7 @@ fun SearchScreen(
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     val quickTopics = listOf("Material 3", "Android", "Jetpack Compose", "Design", "Photography")
     val listState = rememberLazyListState()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -133,7 +135,7 @@ fun SearchScreen(
                     .padding(top = statusBarTop + 180.dp, start = 24.dp, end = 24.dp)
             ) {
                 Text(
-                    text = if (query.isBlank()) "Search X via your live web session" else "No matching posts found yet",
+                    text = if (query.isBlank()) s.searchPromptEmpty else s.searchNoMatches,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -203,7 +205,7 @@ fun SearchScreen(
             ) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Explore X",
+                    text = s.searchTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -212,14 +214,14 @@ fun SearchScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = onQueryChange,
-                    placeholder = { Text("Search posts, people, or #tags") },
+                    placeholder = { Text(s.searchPlaceholder) },
                     singleLine = true,
                     shape = RoundedCornerShape(28.dp),
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { onQueryChange("") }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                Icon(Icons.Rounded.Close, contentDescription = s.searchClear)
                             }
                         }
                     },

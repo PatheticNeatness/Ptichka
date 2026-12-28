@@ -72,6 +72,7 @@ import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import java.util.Locale
 
 enum class ReplyPosition {
@@ -109,6 +110,7 @@ fun TweetCard(
     onFeedback: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val s = LocalAppStrings.current
     var showShareMenu by remember(tweet.id) { mutableStateOf(false) }
     var showDeleteConfirm by remember(tweet.id) { mutableStateOf(false) }
     var isTextExpanded by remember(tweet.id, isFocal) { mutableStateOf(isFocal) }
@@ -120,8 +122,8 @@ fun TweetCard(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete post?") },
-            text = { Text("This will permanently remove your post from X.") },
+            title = { Text(s.deletePostTitle) },
+            text = { Text(s.deletePostConfirmBody) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -132,12 +134,12 @@ fun TweetCard(
                         contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text("Delete")
+                    Text(s.delete)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel")
+                    Text(s.cancel)
                 }
             }
         )
@@ -227,7 +229,7 @@ fun TweetCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${tweet.repostedBy} reposted",
+                        text = s.repostedBy(tweet.repostedBy),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary,
                         maxLines = 1,
@@ -343,7 +345,7 @@ fun TweetCard(
             if (showReplyingToLabel) {
                 Spacer(Modifier.height(if (isReply) 3.dp else 6.dp))
                 Text(
-                    text = "Replying to @${tweet.replyingTo}",
+                    text = s.replyingTo(tweet.replyingTo),
                     style = if (isReply) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -388,7 +390,7 @@ fun TweetCard(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = if (isTextExpanded) "Show less" else "Load more",
+                                text = if (isTextExpanded) s.showLess else s.showMore,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                             Spacer(Modifier.width(4.dp))
@@ -408,9 +410,9 @@ fun TweetCard(
                 when {
                     translation == null -> {
                         val langLabel = if (isForeign) {
-                            "Translate from ${TweetTranslator.languageDisplayName(tweet.lang)}"
+                            s.translateFrom(s.languageDisplayName(tweet.lang))
                         } else {
-                            "Translate post"
+                            s.translatePost
                         }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -446,7 +448,7 @@ fun TweetCard(
                             LoadingIndicator(modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Translating…",
+                                text = s.translating,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -463,7 +465,7 @@ fun TweetCard(
                                 .clickable(onClick = onTranslateClick)
                         ) {
                             Text(
-                                text = "${translation.error} · Tap to retry",
+                                text = s.tapToRetry(translation.error),
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
@@ -492,10 +494,12 @@ fun TweetCard(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    val fromLabel = if (translation.sourceLanguageName != "Unknown") {
-                                        "Translated from ${translation.sourceLanguageName}"
+                                    val fromLabel = if (translation.sourceLanguageCode.isNotBlank() &&
+                                        translation.sourceLanguageName != "Unknown"
+                                    ) {
+                                        s.translatedFrom(s.languageDisplayName(translation.sourceLanguageCode))
                                     } else {
-                                        "Translated"
+                                        s.translated
                                     }
                                     Text(
                                         text = "$fromLabel · ${translation.providerLabel}",
@@ -507,7 +511,7 @@ fun TweetCard(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = if (translation.showOriginal) "Show translation" else "Hide",
+                                        text = if (translation.showOriginal) s.showTranslation else s.hideTranslation,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
@@ -562,7 +566,7 @@ fun TweetCard(
                 ExpressiveActionPill(
                     icon = if (tweet.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                     label = formatCompactCount(tweet.likeCount),
-                    contentDescription = if (tweet.isLiked) "Unlike" else "Like",
+                    contentDescription = if (tweet.isLiked) s.unlike else s.like,
                     active = tweet.isLiked,
                     activeContainer = MaterialTheme.colorScheme.tertiaryContainer,
                     activeContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -573,7 +577,7 @@ fun TweetCard(
                 ExpressiveActionPill(
                     icon = Icons.Outlined.ChatBubbleOutline,
                     label = formatCompactCount(tweet.replyCount),
-                    contentDescription = "Reply",
+                    contentDescription = s.reply,
                     active = false,
                     activeContainer = MaterialTheme.colorScheme.primaryContainer,
                     activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -584,7 +588,7 @@ fun TweetCard(
                 ExpressiveActionPill(
                     icon = Icons.Rounded.Repeat,
                     label = formatCompactCount(tweet.retweetCount),
-                    contentDescription = "Repost",
+                    contentDescription = s.repost,
                     active = tweet.isRetweeted,
                     activeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     activeContent = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -595,7 +599,7 @@ fun TweetCard(
                 ExpressiveActionPill(
                     icon = Icons.Rounded.FormatQuote,
                     label = if (tweet.quoteCount > 0) formatCompactCount(tweet.quoteCount) else "",
-                    contentDescription = "Quote post",
+                    contentDescription = s.quote,
                     active = false,
                     activeContainer = MaterialTheme.colorScheme.primaryContainer,
                     activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -622,7 +626,7 @@ fun TweetCard(
                     ExpressiveActionPill(
                         icon = Icons.Rounded.Share,
                         label = "",
-                        contentDescription = "Share or copy link",
+                        contentDescription = s.shareOrCopy,
                         active = showShareMenu,
                         activeContainer = MaterialTheme.colorScheme.primaryContainer,
                         activeContent = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -636,42 +640,42 @@ fun TweetCard(
                         shape = RoundedCornerShape(20.dp)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Copy link") },
+                            text = { Text(s.copyLink) },
                             leadingIcon = {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 showShareMenu = false
-                                ShareHelper.copyToClipboard(context, tweet.statusUrl, "Post link")
-                                onFeedback("Link copied to clipboard")
+                                ShareHelper.copyToClipboard(context, tweet.statusUrl, s.copyLink)
+                                onFeedback(s.linkCopied)
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Copy embed link (fxtwitter)") },
+                            text = { Text(s.copyEmbedLink) },
                             leadingIcon = {
                                 Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 showShareMenu = false
-                                ShareHelper.copyToClipboard(context, ShareHelper.fxTwitterUrl(tweet), "Embed link")
-                                onFeedback("Embed link copied to clipboard")
+                                ShareHelper.copyToClipboard(context, ShareHelper.fxTwitterUrl(tweet), s.copyEmbedLink)
+                                onFeedback(s.embedLinkCopied)
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Share via…") },
+                            text = { Text(s.shareVia) },
                             leadingIcon = {
                                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 showShareMenu = false
-                                ShareHelper.shareText(context, tweet.statusUrl, "Share post")
+                                ShareHelper.shareText(context, tweet.statusUrl, s.sharePostChooser)
                             }
                         )
                         if (canDelete) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Delete post",
+                                        text = s.deletePost,
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 },

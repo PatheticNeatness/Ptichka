@@ -199,13 +199,20 @@ data class TweetTranslation(
     val showOriginal: Boolean = false
 )
 
+enum class AppLanguage {
+    SYSTEM,
+    ENGLISH,
+    RUSSIAN
+}
+
 @Immutable
 data class AppSettings(
     val hidePromotedPosts: Boolean = true,
     val hideInlineRepliesInFeed: Boolean = true,
     val autoHideBarsOnScroll: Boolean = true,
     val startVideosMuted: Boolean = false,
-    val openXWebInExternalBrowser: Boolean = false
+    val openXWebInExternalBrowser: Boolean = false,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM
 )
 
 enum class AppTab {

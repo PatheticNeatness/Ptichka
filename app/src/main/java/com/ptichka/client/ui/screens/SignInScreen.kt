@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.R
+import com.ptichka.client.ui.i18n.LocalAppStrings
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -51,6 +52,7 @@ fun SignInScreen(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     val bgBrush = Brush.verticalGradient(
         colors = listOf(
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -72,7 +74,7 @@ fun SignInScreen(
                 .align(Alignment.TopEnd)
                 .padding(16.dp)
         ) {
-            Icon(Icons.Rounded.Settings, contentDescription = "Settings & updates")
+            Icon(Icons.Rounded.Settings, contentDescription = s.settings)
         }
 
         Column(
@@ -104,7 +106,7 @@ fun SignInScreen(
                 Spacer(Modifier.height(24.dp))
 
                 Text(
-                    text = "Ptichka",
+                    text = s.appName,
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -112,7 +114,7 @@ fun SignInScreen(
                 Spacer(Modifier.height(10.dp))
 
                 Text(
-                    text = "A Material 3 Expressive client for X, powered directly by X's web interface in an embedded session.",
+                    text = s.signInTagline,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -123,9 +125,9 @@ fun SignInScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FeatureChip(icon = Icons.Rounded.Public, label = "X Web Backend")
-                    FeatureChip(icon = Icons.Rounded.PlayCircle, label = "HD Media3 Video")
-                    FeatureChip(icon = Icons.Rounded.AutoAwesome, label = "M3 Expressive Motion")
+                    FeatureChip(icon = Icons.Rounded.Public, label = s.signInChipBackend)
+                    FeatureChip(icon = Icons.Rounded.PlayCircle, label = s.signInChipVideo)
+                    FeatureChip(icon = Icons.Rounded.AutoAwesome, label = s.signInChipMotion)
                 }
 
                 Spacer(Modifier.height(24.dp))
@@ -138,13 +140,13 @@ fun SignInScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "How sign-in works",
+                            text = s.signInHowItWorksTitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Tapping Sign in opens the official x.com login page directly inside the app's WebView. Your credentials stay between you and X — Ptichka reads your authenticated timeline and executes likes & quotes locally.",
+                            text = s.signInHowItWorksBody,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -169,7 +171,7 @@ fun SignInScreen(
                     Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Sign in with X",
+                        text = s.signInWithX,
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
@@ -184,7 +186,7 @@ fun SignInScreen(
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Explore Demo Feed First",
+                        text = s.exploreDemoFeed,
                         style = MaterialTheme.typography.titleSmall
                     )
                 }

@@ -38,6 +38,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,8 @@ import com.ptichka.client.model.AppTab
 import com.ptichka.client.model.ComposerRequest
 import com.ptichka.client.ui.components.ExpressiveFloatingNavBar
 import com.ptichka.client.ui.components.QuoteComposeSheet
+import com.ptichka.client.ui.i18n.LocalAppStrings
+import com.ptichka.client.ui.i18n.resolveAppStrings
 import com.ptichka.client.ui.screens.FeedScreen
 import com.ptichka.client.ui.screens.MediaViewerScreen
 import com.ptichka.client.ui.screens.SearchScreen
@@ -104,6 +107,9 @@ private fun PtichkaRoot(
     val isAuthenticatedOrDemo = state.backendStatus.isSignedIn || state.backendStatus.isDemoMode
     val isViewingExternalProfile = state.viewedProfile != null && state.selectedAppTab != AppTab.MY_PAGE
     val showWebViewFullScreen = state.isInSignInWebView || state.isInternalWebViewOpen
+    val appStrings = remember(state.appSettings.appLanguage) {
+        resolveAppStrings(state.appSettings.appLanguage)
+    }
     val openCurrentPageInXWeb: () -> Unit = {
         val targetUrl = viewModel.currentContextXUrl()
         if (state.appSettings.openXWebInExternalBrowser) {
@@ -113,7 +119,7 @@ private fun PtichkaRoot(
                 }
                 context.startActivity(intent)
             }.onFailure {
-                viewModel.showMessage("Could not open external browser")
+                viewModel.showMessage(appStrings.couldNotOpenExternalBrowser)
             }
         } else {
             viewModel.openInternalWebView(targetUrl)
@@ -148,6 +154,7 @@ private fun PtichkaRoot(
         }
     }
 
+    CompositionLocalProvider(LocalAppStrings provides appStrings) {
     PtichkaTheme(settings = state.themeSettings) {
         Box(
             modifier = Modifier
@@ -470,7 +477,7 @@ private fun PtichkaRoot(
                 ) {
                     Icon(
                         imageVector = if (useExternal) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Public,
-                        contentDescription = "Open profile in X Web"
+                        contentDescription = appStrings.navOpenXWeb
                     )
                 }
             }
@@ -539,5 +546,6 @@ private fun PtichkaRoot(
                 )
             }
         }
+    }
     }
 }

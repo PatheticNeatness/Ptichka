@@ -71,6 +71,7 @@ import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.TweetCard
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -106,6 +107,7 @@ fun FeedScreen(
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     val pullState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -266,7 +268,7 @@ fun FeedScreen(
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Load more posts")
+                                    Text(s.feedLoadMorePosts)
                                 }
                             }
                         }
@@ -308,12 +310,12 @@ fun FeedScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Ptichka",
+                            text = s.appName,
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         val subtitle = when {
-                            backendStatus.isDemoMode -> "Demo Preview · Tap Sign in for live X"
+                            backendStatus.isDemoMode -> s.feedDemoSubtitle
                             !backendStatus.activeUserHandle.isNullOrBlank() -> "@${backendStatus.activeUserHandle} · ${backendStatus.lastSyncMessage}"
                             else -> backendStatus.lastSyncMessage
                         }
@@ -326,18 +328,18 @@ fun FeedScreen(
                     }
 
                     FilledTonalIconButton(onClick = onOpenSettingsSheet) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings & updates")
+                        Icon(Icons.Rounded.Settings, contentDescription = s.settings)
                     }
 
                     Spacer(Modifier.width(6.dp))
 
                     if (backendStatus.isDemoMode) {
                         FilledTonalIconButton(onClick = onSignInClick) {
-                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = "Sign in with X")
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = s.signInWithX)
                         }
                     } else {
                         FilledTonalIconButton(onClick = onSignOutClick) {
-                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign out")
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = s.signOut)
                         }
                     }
                 }
@@ -357,7 +359,7 @@ fun FeedScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = tab.label,
+                                text = s.feedTabLabel(tab),
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -395,6 +397,8 @@ private fun EmptyOrSyncingFeedState(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
+    val tabName = s.feedTabLabel(feedTab)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -413,19 +417,19 @@ private fun EmptyOrSyncingFeedState(
                 ContainedLoadingIndicator()
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    text = if (isLoading) "Syncing ${feedTab.label}…" else "Waiting for ${feedTab.label} feed",
+                    text = if (isLoading) s.feedSyncing(tabName) else s.feedWaiting(tabName),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = statusMessage.ifBlank { "X's web session is loading in the background." },
+                    text = statusMessage.ifBlank { s.feedWebSessionLoading },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "${currentUrl.removePrefix("https://")} · $capturedOps API ops detected",
+                    text = "${currentUrl.removePrefix("https://")} · ${s.feedOpsDetected(capturedOps)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     maxLines = 1
@@ -437,7 +441,7 @@ private fun EmptyOrSyncingFeedState(
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Retry Sync")
+                    Text(s.feedRetrySync)
                 }
             }
         }

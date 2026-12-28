@@ -1,6 +1,7 @@
 package com.ptichka.client.data
 
 import android.content.Context
+import com.ptichka.client.model.AppLanguage
 import com.ptichka.client.model.AppSettings
 import com.ptichka.client.model.ColorSeed
 import com.ptichka.client.model.ThemeMode
@@ -33,12 +34,14 @@ class ThemePreferences(context: Context) {
     }
 
     fun loadAppSettings(): AppSettings {
+        val langName = prefs.getString(KEY_APP_LANGUAGE, AppLanguage.SYSTEM.name)
         return AppSettings(
             hidePromotedPosts = prefs.getBoolean(KEY_HIDE_PROMOTED, true),
             hideInlineRepliesInFeed = prefs.getBoolean(KEY_HIDE_INLINE_REPLIES, true),
             autoHideBarsOnScroll = prefs.getBoolean(KEY_AUTO_HIDE_BARS, true),
             startVideosMuted = prefs.getBoolean(KEY_START_VIDEOS_MUTED, false),
-            openXWebInExternalBrowser = prefs.getBoolean(KEY_OPEN_X_WEB_EXTERNAL, false)
+            openXWebInExternalBrowser = prefs.getBoolean(KEY_OPEN_X_WEB_EXTERNAL, false),
+            appLanguage = AppLanguage.entries.find { it.name == langName } ?: AppLanguage.SYSTEM
         )
     }
 
@@ -49,6 +52,7 @@ class ThemePreferences(context: Context) {
             .putBoolean(KEY_AUTO_HIDE_BARS, settings.autoHideBarsOnScroll)
             .putBoolean(KEY_START_VIDEOS_MUTED, settings.startVideosMuted)
             .putBoolean(KEY_OPEN_X_WEB_EXTERNAL, settings.openXWebInExternalBrowser)
+            .putString(KEY_APP_LANGUAGE, settings.appLanguage.name)
             .apply()
     }
 
@@ -95,6 +99,7 @@ class ThemePreferences(context: Context) {
         const val KEY_AUTO_HIDE_BARS = "auto_hide_bars"
         const val KEY_START_VIDEOS_MUTED = "start_videos_muted"
         const val KEY_OPEN_X_WEB_EXTERNAL = "open_x_web_external"
+        const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_TRANS_ENGINE = "trans_engine"
         const val KEY_TRANS_TARGET_LANG = "trans_target_lang"
         const val KEY_TRANS_AUTO = "trans_auto"

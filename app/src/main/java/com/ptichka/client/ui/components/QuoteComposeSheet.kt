@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.ComposerRequest
 import com.ptichka.client.model.QuotedTweet
+import com.ptichka.client.ui.i18n.LocalAppStrings
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,20 +55,21 @@ fun QuoteComposeSheet(
     val remaining = maxChars - text.length
     val progress = (text.length.toFloat() / maxChars).coerceIn(0f, 1f)
 
+    val s = LocalAppStrings.current
     val title = when (request) {
-        ComposerRequest.NewPost -> "New post"
-        is ComposerRequest.Quote -> "Quote post"
-        is ComposerRequest.Reply -> "Reply to @${request.tweet.author.handle}"
+        ComposerRequest.NewPost -> s.composerNewPost
+        is ComposerRequest.Quote -> s.composerQuotePost
+        is ComposerRequest.Reply -> s.composerReplyTo(request.tweet.author.handle)
     }
     val placeholder = when (request) {
-        ComposerRequest.NewPost -> "What's happening?"
-        is ComposerRequest.Quote -> "Add your commentary…"
-        is ComposerRequest.Reply -> "Post your reply…"
+        ComposerRequest.NewPost -> s.composerPlaceholderPost
+        is ComposerRequest.Quote -> s.composerPlaceholderQuote
+        is ComposerRequest.Reply -> s.composerPlaceholderReply
     }
     val submitLabel = when (request) {
-        ComposerRequest.NewPost -> "Post"
-        is ComposerRequest.Quote -> "Post Quote"
-        is ComposerRequest.Reply -> "Reply"
+        ComposerRequest.NewPost -> s.composerSubmitPost
+        is ComposerRequest.Quote -> s.composerSubmitQuote
+        is ComposerRequest.Reply -> s.composerSubmitReply
     }
 
     ModalBottomSheet(
@@ -90,7 +92,7 @@ fun QuoteComposeSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close composer")
+                    Icon(Icons.Rounded.Close, contentDescription = s.closeComposer)
                 }
                 Spacer(Modifier.width(4.dp))
                 Text(

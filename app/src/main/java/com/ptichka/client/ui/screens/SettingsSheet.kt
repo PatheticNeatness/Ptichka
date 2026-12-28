@@ -92,6 +92,7 @@ import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.TweetTranslator
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.data.UpdateChecker
+import com.ptichka.client.model.AppLanguage
 import com.ptichka.client.model.AppSettings
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
@@ -102,6 +103,7 @@ import com.ptichka.client.model.TranslationEngine
 import com.ptichka.client.model.TranslationSettings
 import com.ptichka.client.ui.components.AvatarBadge
 import com.ptichka.client.ui.components.formatCompactCount
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
@@ -133,6 +135,7 @@ fun SettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
+    val s = LocalAppStrings.current
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -158,13 +161,13 @@ fun SettingsSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text(
-                text = "Ptichka Settings",
+                text = s.settingsTitle,
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Manage your X profile, translation engine, feed behavior, appearance, and updates.",
+                text = s.settingsSubtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -177,7 +180,7 @@ fun SettingsSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Account",
+                    text = s.sectionAccount,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
@@ -189,7 +192,7 @@ fun SettingsSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh account info",
+                            contentDescription = s.refreshAccountInfo,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -209,9 +212,9 @@ fun SettingsSheet(
                         ?: manualHandle.trim().removePrefix("@")
                     val displayName = currentUserProfile?.name?.takeIf { it.isNotBlank() }
                         ?: effectiveHandle.ifBlank {
-                            if (backendStatus.isSignedIn) "Signed in to X"
-                            else if (backendStatus.isDemoMode) "Demo Preview"
-                            else "Not signed in"
+                            if (backendStatus.isSignedIn) s.signedInToX
+                            else if (backendStatus.isDemoMode) s.demoPreview
+                            else s.notSignedIn
                         }
 
                     Row(
@@ -265,7 +268,7 @@ fun SettingsSheet(
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
                                         imageVector = Icons.Rounded.Verified,
-                                        contentDescription = "Verified",
+                                        contentDescription = s.verified,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -274,8 +277,8 @@ fun SettingsSheet(
 
                             val subLabel = when {
                                 effectiveHandle.isNotBlank() -> "@$effectiveHandle"
-                                backendStatus.isDemoMode -> "Offline sample feed"
-                                else -> "Sign in with your X account"
+                                backendStatus.isDemoMode -> s.offlineSampleFeed
+                                else -> s.signInWithYourXAccount
                             }
                             Text(
                                 text = subLabel,
@@ -296,9 +299,9 @@ fun SettingsSheet(
                         ) {
                             Text(
                                 text = when {
-                                    backendStatus.isSignedIn -> "Signed in"
-                                    backendStatus.isDemoMode -> "Demo"
-                                    else -> "Signed out"
+                                    backendStatus.isSignedIn -> s.badgeSignedIn
+                                    backendStatus.isDemoMode -> s.badgeDemo
+                                    else -> s.badgeSignedOut
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = when {
@@ -326,34 +329,34 @@ fun SettingsSheet(
                                 if (effectiveHandle.isNotBlank()) {
                                     AccountInfoRow(
                                         icon = Icons.Rounded.AlternateEmail,
-                                        label = "Login",
+                                        label = s.fieldLogin,
                                         value = "@$effectiveHandle"
                                     )
                                 }
                                 AccountInfoRow(
                                     icon = Icons.Rounded.Email,
-                                    label = "Email",
+                                    label = s.fieldEmail,
                                     value = currentUserProfile?.email?.takeIf { it.isNotBlank() }
-                                        ?: "Not exposed by X web session"
+                                        ?: s.emailNotExposed
                                 )
                                 if (!currentUserProfile?.language.isNullOrBlank()) {
                                     AccountInfoRow(
                                         icon = Icons.Rounded.Language,
-                                        label = "Account language",
-                                        value = TweetTranslator.languageDisplayName(currentUserProfile!!.language)
+                                        label = s.fieldAccountLang,
+                                        value = s.languageNominativeName(currentUserProfile!!.language)
                                     )
                                 }
                                 if (!currentUserProfile?.joinedDate.isNullOrBlank()) {
                                     AccountInfoRow(
                                         icon = Icons.Rounded.CalendarMonth,
-                                        label = "Joined",
+                                        label = s.fieldJoined,
                                         value = currentUserProfile!!.joinedDate
                                     )
                                 }
                                 AccountInfoRow(
                                     icon = Icons.Rounded.Lock,
-                                    label = "Privacy",
-                                    value = if (currentUserProfile?.isProtected == true) "Protected" else "Public"
+                                    label = s.fieldPrivacy,
+                                    value = if (currentUserProfile?.isProtected == true) s.privacyProtected else s.privacyPublic
                                 )
 
                                 if (!currentUserProfile?.bio.isNullOrBlank()) {
@@ -377,13 +380,13 @@ fun SettingsSheet(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         currentUserProfile.followingCount?.let {
-                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, "Following")
+                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, s.following)
                                         }
                                         currentUserProfile.followersCount?.let {
-                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, "Followers")
+                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, s.followers)
                                         }
                                         currentUserProfile.postsCount?.let {
-                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, "Posts")
+                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, s.posts)
                                         }
                                     }
                                 }
@@ -407,7 +410,7 @@ fun SettingsSheet(
                                 Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "View my profile (@$effectiveHandle)",
+                                    text = s.viewMyProfile(effectiveHandle),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -431,7 +434,7 @@ fun SettingsSheet(
                             Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Log out",
+                                text = s.logOut,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -449,7 +452,7 @@ fun SettingsSheet(
                             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Clear X web cache & resync feed",
+                                text = s.clearWebCacheAndResync,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -465,7 +468,66 @@ fun SettingsSheet(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Sign in with X")
+                            Text(s.signInWithX)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // ---- 1b. App Language Section ----
+            Text(
+                text = s.sectionAppLanguage,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = s.appLanguageSubtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AppLanguage.entries.forEach { lang ->
+                            val checked = appSettings.appLanguage == lang
+                            ToggleButton(
+                                checked = checked,
+                                onCheckedChange = {
+                                    if (it) {
+                                        onUpdateAppSettings(appSettings.copy(appLanguage = lang))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = s.appLanguageLabel(lang),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -475,7 +537,7 @@ fun SettingsSheet(
 
             // ---- 2. Translation & AI Section ----
             Text(
-                text = "Translation & AI",
+                text = s.sectionTranslation,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -489,8 +551,8 @@ fun SettingsSheet(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     SettingsSwitchRow(
-                        title = "Auto-translate foreign posts",
-                        subtitle = "Automatically translate posts in other languages with source language badge",
+                        title = s.autoTranslateTitle,
+                        subtitle = s.autoTranslateSubtitle,
                         checked = translationSettings.autoTranslateForeignPosts,
                         onCheckedChange = {
                             onUpdateTranslationSettings(
@@ -501,7 +563,7 @@ fun SettingsSheet(
 
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Translate into",
+                        text = s.translateInto,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -529,7 +591,7 @@ fun SettingsSheet(
 
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Translation provider",
+                        text = s.translationProvider,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -575,9 +637,9 @@ fun SettingsSheet(
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(engine.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(s.translationEngineLabel(engine), style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            engine.subtitle,
+                                            s.translationEngineSubtitle(engine),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -585,7 +647,7 @@ fun SettingsSheet(
                                     if (selected) {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Selected",
+                                            contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
@@ -603,7 +665,7 @@ fun SettingsSheet(
                                 onValueChange = {
                                     onUpdateTranslationSettings(translationSettings.copy(aiBaseUrl = it))
                                 },
-                                label = { Text("API Base URL") },
+                                label = { Text(s.apiBaseUrl) },
                                 placeholder = { Text("https://api.openai.com/v1") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(16.dp),
@@ -617,7 +679,7 @@ fun SettingsSheet(
                             onValueChange = {
                                 onUpdateTranslationSettings(translationSettings.copy(aiModel = it))
                             },
-                            label = { Text("Model name") },
+                            label = { Text(s.modelName) },
                             placeholder = {
                                 Text(
                                     if (translationSettings.engine == TranslationEngine.GEMINI_AI) "gemini-2.5-flash" else "gpt-4o-mini"
@@ -634,7 +696,7 @@ fun SettingsSheet(
                             onValueChange = {
                                 onUpdateTranslationSettings(translationSettings.copy(aiApiKey = it))
                             },
-                            label = { Text("API Key (stored locally on device)") },
+                            label = { Text(s.apiKeyLocal) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
@@ -648,7 +710,7 @@ fun SettingsSheet(
 
             // ---- 3. Feed & Experience Settings ----
             Text(
-                text = "Feed & experience",
+                text = s.sectionFeedExperience,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -662,39 +724,39 @@ fun SettingsSheet(
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     SettingsSwitchRow(
-                        title = "Hide promoted posts",
-                        subtitle = "Filter ads and promoted items from timelines",
+                        title = s.hidePromotedTitle,
+                        subtitle = s.hidePromotedSubtitle,
                         checked = appSettings.hidePromotedPosts,
                         onCheckedChange = { onUpdateAppSettings(appSettings.copy(hidePromotedPosts = it)) }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsSwitchRow(
-                        title = "Keep For You focused",
-                        subtitle = "Hide nested conversation sub-replies in main feed",
+                        title = s.keepForYouFocusedTitle,
+                        subtitle = s.keepForYouFocusedSubtitle,
                         checked = appSettings.hideInlineRepliesInFeed,
                         onCheckedChange = { onUpdateAppSettings(appSettings.copy(hideInlineRepliesInFeed = it)) }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsSwitchRow(
-                        title = "Auto-hide bars on scroll",
-                        subtitle = "Temporarily hide top & bottom bars while scrolling",
+                        title = s.autoHideBarsTitle,
+                        subtitle = s.autoHideBarsSubtitle,
                         checked = appSettings.autoHideBarsOnScroll,
                         onCheckedChange = { onUpdateAppSettings(appSettings.copy(autoHideBarsOnScroll = it)) }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsSwitchRow(
-                        title = "Start videos muted",
-                        subtitle = "Open fullscreen videos muted by default",
+                        title = s.startVideosMutedTitle,
+                        subtitle = s.startVideosMutedSubtitle,
                         checked = appSettings.startVideosMuted,
                         onCheckedChange = { onUpdateAppSettings(appSettings.copy(startVideosMuted = it)) }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsSwitchRow(
-                        title = "Open X Web in external browser",
+                        title = s.openExternalBrowserTitle,
                         subtitle = if (appSettings.openXWebInExternalBrowser) {
-                            "Opens current page in your phone's external browser"
+                            s.openExternalBrowserOnSub
                         } else {
-                            "Opens current page in Ptichka's internal X web view"
+                            s.openExternalBrowserOffSub
                         },
                         checked = appSettings.openXWebInExternalBrowser,
                         onCheckedChange = {
@@ -708,7 +770,7 @@ fun SettingsSheet(
 
             // ---- 4. Appearance Section ----
             Text(
-                text = "Appearance",
+                text = s.sectionAppearance,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -732,7 +794,12 @@ fun SettingsSheet(
                     ) {
                         Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(mode.label, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = s.themeModeLabel(mode),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -750,11 +817,11 @@ fun SettingsSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Android Dynamic Color",
+                                text = s.dynamicColorTitle,
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "Match your system wallpaper palette",
+                                text = s.dynamicColorSubtitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -770,7 +837,7 @@ fun SettingsSheet(
             Spacer(Modifier.height(18.dp))
 
             Text(
-                text = "Color seed",
+                text = s.colorSeedTitle,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -809,12 +876,12 @@ fun SettingsSheet(
                             Spacer(Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = seed.label,
+                                    text = s.colorSeedLabel(seed),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = seed.subtitle,
+                                    text = s.colorSeedSubtitle(seed),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -822,7 +889,7 @@ fun SettingsSheet(
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Selected",
+                                    contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -837,7 +904,7 @@ fun SettingsSheet(
 
             // ---- 5. App Updates Section (at the very bottom) ----
             Text(
-                text = "App updates",
+                text = s.sectionAppUpdates,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -880,7 +947,7 @@ fun SettingsSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Check")
+                                Text(s.checkButton)
                             }
                         }
                     }
@@ -891,7 +958,7 @@ fun SettingsSheet(
                         UpdateCheckState.Checking -> {
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Checking GitHub Releases…",
+                                text = s.checkingReleases,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -916,7 +983,7 @@ fun SettingsSheet(
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = "You're up to date (v${updateState.latestVersion})",
+                                        text = s.upToDate(updateState.latestVersion),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.weight(1f)
@@ -943,7 +1010,7 @@ fun SettingsSheet(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = "Update available: ${rel.tagName}",
+                                            text = s.updateAvailable(rel.tagName),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
@@ -982,7 +1049,7 @@ fun SettingsSheet(
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = "Download & Install",
+                                                text = s.downloadAndInstall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -993,7 +1060,7 @@ fun SettingsSheet(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                contentDescription = "Release notes",
+                                                contentDescription = null,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -1017,7 +1084,7 @@ fun SettingsSheet(
                                         "${formatMb(updateState.downloadedBytes)} MB"
                                     }
                                     Text(
-                                        text = "Downloading ${updateState.release.tagName}… ($sizeLabel)",
+                                        text = s.downloadingRelease(updateState.release.tagName, sizeLabel),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
@@ -1049,12 +1116,12 @@ fun SettingsSheet(
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Installing ${updateState.release.tagName}…",
+                                            text = s.installingRelease(updateState.release.tagName),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Text(
-                                            text = "Ptichka will relaunch automatically once installed",
+                                            text = s.relaunchNotice,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
                                         )
@@ -1072,14 +1139,14 @@ fun SettingsSheet(
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Text(
-                                        text = "${updateState.release.tagName} ready to install",
+                                        text = s.readyToInstall(updateState.release.tagName),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     if (updateState.needsPermissionHint) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            text = "Enable 'Allow from this source' for Ptichka in Android Settings, then tap Install below.",
+                                            text = s.allowInstallPermissionHint,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
                                         )
@@ -1096,7 +1163,7 @@ fun SettingsSheet(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Install ${updateState.release.tagName}")
+                                        Text(s.installTag(updateState.release.tagName))
                                     }
                                 }
                             }
@@ -1145,7 +1212,7 @@ fun SettingsSheet(
                             .padding(horizontal = 4.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "Changelog (last 5 versions)",
+                            text = s.changelogHeader,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
@@ -1156,7 +1223,7 @@ fun SettingsSheet(
                         }
                         Icon(
                             imageVector = if (changelogExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = if (changelogExpanded) "Collapse changelog" else "Expand changelog",
+                            contentDescription = if (changelogExpanded) s.collapseChangelog else s.expandChangelog,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1167,9 +1234,9 @@ fun SettingsSheet(
                     if (recentReleases.isEmpty()) {
                         Text(
                             text = if (isLoadingRecentReleases) {
-                                "Loading recent release notes…"
+                                s.loadingRecentReleases
                             } else {
-                                "Tap Check to load changelog history from GitHub."
+                                s.tapCheckForChangelog
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1225,7 +1292,7 @@ fun SettingsSheet(
                                                     color = MaterialTheme.colorScheme.secondaryContainer
                                                 ) {
                                                     Text(
-                                                        text = "Installed",
+                                                        text = s.badgeInstalled,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -1246,7 +1313,7 @@ fun SettingsSheet(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                    contentDescription = "Open ${release.tagName} on GitHub",
+                                                    contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.size(15.dp)
                                                 )
@@ -1267,7 +1334,7 @@ fun SettingsSheet(
                                         } else {
                                             Spacer(Modifier.height(4.dp))
                                             Text(
-                                                text = "No release notes provided.",
+                                                text = s.noReleaseNotes,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                                             )

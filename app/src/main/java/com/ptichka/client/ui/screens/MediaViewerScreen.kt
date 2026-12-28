@@ -67,6 +67,7 @@ import coil.request.ImageRequest
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.MediaType
 import com.ptichka.client.model.MediaViewerPayload
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import androidx.media3.common.MediaItem as ExoMediaItem
 
 @Composable
@@ -77,6 +78,7 @@ fun MediaViewerScreen(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     val pagerState = rememberPagerState(
         initialPage = payload.initialIndex.coerceIn(0, (payload.items.size - 1).coerceAtLeast(0)),
         pageCount = { payload.items.size }
@@ -125,7 +127,7 @@ fun MediaViewerScreen(
                     contentColor = Color.White
                 )
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close media viewer")
+                Icon(Icons.Rounded.Close, contentDescription = s.closeMediaViewer)
             }
 
             if (payload.items.size > 1) {
@@ -206,6 +208,7 @@ fun MediaViewerScreen(
 @Composable
 private fun ZoomablePhotoPage(item: MediaItem) {
     val context = LocalContext.current
+    val s = LocalAppStrings.current
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
     val candidates = remember(item.id, item.mediaUrl, item.thumbnailUrl) {
@@ -255,7 +258,7 @@ private fun ZoomablePhotoPage(item: MediaItem) {
                 .data(activeUrl)
                 .crossfade(true)
                 .build(),
-            contentDescription = item.altText ?: "Full screen photo",
+            contentDescription = item.altText ?: s.fullScreenPhoto,
             contentScale = ContentScale.Fit,
             onError = {
                 if (urlIndex + 1 < candidates.size) urlIndex++
@@ -285,6 +288,7 @@ private fun VideoPlayerPage(
     cookieProvider: (String) -> String
 ) {
     val context = LocalContext.current
+    val s = LocalAppStrings.current
     var isBuffering by remember(item.id) { mutableStateOf(true) }
     var isMuted by remember(item.id) { mutableStateOf(item.type == MediaType.GIF || defaultMuted) }
 

@@ -82,6 +82,7 @@ import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
 import com.ptichka.client.ui.components.formatTweetText
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
@@ -120,6 +121,7 @@ fun UserProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val s = LocalAppStrings.current
 
     if (profile == null) {
         // Automatically resolving signed-in user's X handle (Relay / XDS / /i/user/<twid> redirect).
@@ -152,16 +154,16 @@ fun UserProfileScreen(
                     ContainedLoadingIndicator()
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = if (showManualFallback) "My Page" else "Loading My Page…",
+                        text = if (showManualFallback) s.myPage else s.loadingMyPage,
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (showManualFallback) {
-                            "Still waiting for X to return your @username. You can retry auto-detect or enter it once below."
+                            s.manualHandleHint
                         } else {
-                            "Detecting your signed-in X account automatically…"
+                            s.detectingAccountAuto
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -178,14 +180,14 @@ fun UserProfileScreen(
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Retry auto-detect")
+                            Text(s.retryAutoDetect)
                         }
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = handleInput,
                             onValueChange = { handleInput = it },
-                            label = { Text("Or enter your X @username") },
-                            placeholder = { Text("e.g. elonmusk") },
+                            label = { Text(s.enterUsernameLabel) },
+                            placeholder = { Text(s.enterUsernamePlaceholder) },
                             singleLine = true,
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -197,7 +199,7 @@ fun UserProfileScreen(
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Load My Page")
+                            Text(s.loadMyPage)
                         }
                     }
                 }
@@ -312,7 +314,7 @@ fun UserProfileScreen(
                                     .padding(12.dp)
                                     .align(Alignment.TopStart)
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = s.back)
                             }
                         } else {
                             IconButton(
@@ -326,7 +328,7 @@ fun UserProfileScreen(
                                     .padding(12.dp)
                                     .align(Alignment.TopStart)
                             ) {
-                                Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                                Icon(Icons.Rounded.Settings, contentDescription = s.settings)
                             }
                         }
 
@@ -340,26 +342,26 @@ fun UserProfileScreen(
                             val profileUrl = "https://x.com/${profile.handle}"
                             IconButton(
                                 onClick = {
-                                    ShareHelper.copyToClipboard(context, profileUrl, "Profile link")
-                                    onFeedback("Profile link copied")
+                                    ShareHelper.copyToClipboard(context, profileUrl, s.copyProfileLink)
+                                    onFeedback(s.profileLinkCopied)
                                 },
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = Color.Black.copy(alpha = 0.45f),
                                     contentColor = Color.White
                                 )
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy profile link")
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = s.copyProfileLink)
                             }
                             IconButton(
                                 onClick = {
-                                    ShareHelper.shareText(context, profileUrl, "Share profile")
+                                    ShareHelper.shareText(context, profileUrl, s.shareProfile)
                                 },
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = Color.Black.copy(alpha = 0.45f),
                                     contentColor = Color.White
                                 )
                             ) {
-                                Icon(Icons.Rounded.Share, contentDescription = "Share profile")
+                                Icon(Icons.Rounded.Share, contentDescription = s.shareProfile)
                             }
                         }
                     }
@@ -396,7 +398,7 @@ fun UserProfileScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Refresh")
+                                Text(s.refresh)
                             }
                         } else {
                             if (profile.isFollowing) {
@@ -405,7 +407,7 @@ fun UserProfileScreen(
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 ) {
-                                    Text("Following")
+                                    Text(s.following)
                                 }
                             } else {
                                 Button(
@@ -413,7 +415,7 @@ fun UserProfileScreen(
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 ) {
-                                    Text("Follow")
+                                    Text(s.follow)
                                 }
                             }
                         }
@@ -489,7 +491,7 @@ fun UserProfileScreen(
                                     )
                                 }
                                 if (profile.joinedDate.isNotBlank()) {
-                                    ProfileMetaPill(Icons.Rounded.CalendarMonth, "Joined ${profile.joinedDate}")
+                                    ProfileMetaPill(Icons.Rounded.CalendarMonth, s.joinedPrefix(profile.joinedDate))
                                 }
                             }
                         }
@@ -503,21 +505,21 @@ fun UserProfileScreen(
                                 profile.followingCount?.let {
                                     ProfileStatPill(
                                         value = formatCompactCount(it).ifBlank { "0" },
-                                        label = "Following",
+                                        label = s.following,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
                                 profile.followersCount?.let {
                                     ProfileStatPill(
                                         value = formatCompactCount(it).ifBlank { "0" },
-                                        label = "Followers",
+                                        label = s.followers,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
                                 profile.postsCount?.let {
                                     ProfileStatPill(
                                         value = formatCompactCount(it).ifBlank { "0" },
-                                        label = "Posts",
+                                        label = s.posts,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -537,7 +539,7 @@ fun UserProfileScreen(
                                     checked = selectedSection == sec,
                                     onCheckedChange = { if (it) onSelectSection(sec) }
                                 ) {
-                                    Text(sec.label, style = MaterialTheme.typography.labelLarge)
+                                    Text(s.profileSectionLabel(sec), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -565,7 +567,7 @@ fun UserProfileScreen(
                             .padding(vertical = 32.dp, horizontal = 24.dp)
                     ) {
                         Text(
-                            text = "No ${selectedSection.label.lowercase()} loaded for @${profile.handle} yet",
+                            text = s.profileEmptySection(s.profileSectionLabel(selectedSection), profile.handle),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -612,7 +614,7 @@ fun UserProfileScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Load more")
+                                Text(s.loadMore)
                             }
                         }
                     }

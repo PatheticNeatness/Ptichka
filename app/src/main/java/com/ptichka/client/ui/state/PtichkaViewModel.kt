@@ -35,6 +35,8 @@ import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.model.UserProfile
+import com.ptichka.client.ui.i18n.PtichkaStrings
+import com.ptichka.client.ui.i18n.resolveAppStrings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,6 +101,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    private fun strings(): PtichkaStrings = resolveAppStrings(_uiState.value.appSettings.appLanguage)
 
     private val selectedFeedTabFlow = MutableStateFlow(FeedTab.FOR_YOU)
     private val selectedProfileSectionFlow = MutableStateFlow(ProfileSection.POSTS)
@@ -235,12 +239,12 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     SessionInstallEvent.Succeeded -> {
-                        _snackbarMessages.tryEmit("Update installed! Relaunching Ptichka…")
+                        _snackbarMessages.tryEmit(strings().updateInstalledRelaunching)
                     }
 
                     is SessionInstallEvent.Failed -> {
                         _uiState.update { it.copy(updateCheckState = UpdateCheckState.Error(event.message)) }
-                        _snackbarMessages.tryEmit("Update install failed: ${event.message}")
+                        _snackbarMessages.tryEmit(strings().updateInstallFailed(event.message))
                     }
                 }
             }
@@ -317,7 +321,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                                 selectedAppTab = AppTab.HOME
                             )
                         }
-                        _snackbarMessages.tryEmit("Signed in to X! Syncing your timeline…")
+                        _snackbarMessages.tryEmit(strings().signedInSyncing)
                         backend.loadHome(forceReload = false)
                         backend.fetchCurrentUserProfile()
                     }
@@ -361,7 +365,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 homeTweets = localDemoPosts.value + DemoFeedData.sampleTweets()
             )
         }
-        _snackbarMessages.tryEmit("Demo mode active — sign in anytime from top bar")
+        _snackbarMessages.tryEmit(strings().demoModeActive)
     }
 
     fun signOut() {
@@ -381,7 +385,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 selectedFeedTab = FeedTab.FOR_YOU
             )
         }
-        _snackbarMessages.tryEmit("Signed out of X")
+        _snackbarMessages.tryEmit(strings().signedOutToast)
     }
 
     fun currentContextXUrl(): String {
@@ -497,7 +501,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch {
                 delay(700L)
                 _uiState.update { it.copy(isRefreshing = false) }
-                _snackbarMessages.tryEmit("Demo feed up to date")
+                _snackbarMessages.tryEmit(strings().demoFeedUpToDate)
             }
         } else {
             backend.loadHome(forceReload = true)
@@ -510,7 +514,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun loadMoreHome() {
         if (_uiState.value.backendStatus.isDemoMode) {
-            _snackbarMessages.tryEmit("Sign in to X to load infinite live timeline")
+            _snackbarMessages.tryEmit(strings().signInForInfiniteFeed)
             return
         }
         backend.loadMoreHome()
@@ -578,7 +582,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch {
                 delay(600L)
                 _uiState.update { it.copy(isRefreshingDetail = false) }
-                _snackbarMessages.tryEmit("Post up to date")
+                _snackbarMessages.tryEmit(strings().postUpToDate)
             }
             return
         }
@@ -618,7 +622,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                     selectedDetailTweet = if (state.selectedDetailTweet?.id == tweet.id) null else state.selectedDetailTweet
                 )
             }
-            _snackbarMessages.tryEmit("Post deleted (Demo Mode)")
+            _snackbarMessages.tryEmit(strings().postDeletedDemo)
             return
         }
 
@@ -925,10 +929,10 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
             if (request is ComposerRequest.Reply && _uiState.value.selectedDetailTweet?.id == request.tweet.id) {
                 _uiState.update { it.copy(detailReplies = listOf(newTweet) + it.detailReplies) }
-                _snackbarMessages.tryEmit("Reply added (Demo Mode)")
+                _snackbarMessages.tryEmit(strings().replyAddedDemo)
             } else {
                 localDemoPosts.update { listOf(newTweet) + it }
-                val label = if (request is ComposerRequest.Quote) "Quote posted (Demo Mode)" else "Post published (Demo Mode)"
+                val label = if (request is ComposerRequest.Quote) strings().quotePostedDemo else strings().postPublishedDemo
                 _snackbarMessages.tryEmit(label)
             }
             return
@@ -945,7 +949,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 replyToId = request.tweet.id
             )
         }
-        _snackbarMessages.tryEmit("Sending to X…")
+        _snackbarMessages.tryEmit(strings().sendingToX)
     }
 
     // ---- Media Viewer ----
@@ -999,7 +1003,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     fun refreshCurrentUserProfile() {
         if (_uiState.value.backendStatus.isSignedIn) {
             backend.fetchCurrentUserProfile()
-            _snackbarMessages.tryEmit("Refreshing account profile…")
+            _snackbarMessages.tryEmit(strings().refreshingAccountProfile)
         }
     }
 
@@ -1041,13 +1045,13 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             }
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
-                    _snackbarMessages.tryEmit("Update ${result.release.tagName} is available!")
+                    _snackbarMessages.tryEmit(strings().updateAvailableToast(result.release.tagName))
                 }
                 is UpdateCheckState.UpToDate -> {
-                    _snackbarMessages.tryEmit("Ptichka v${result.currentVersion} is up to date")
+                    _snackbarMessages.tryEmit(strings().upToDateToast(result.currentVersion))
                 }
                 is UpdateCheckState.Error -> {
-                    _snackbarMessages.tryEmit("Update check failed: ${result.message}")
+                    _snackbarMessages.tryEmit(strings().checkUpdatesFailed(result.message))
                 }
                 else -> Unit
             }
@@ -1089,7 +1093,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 onFailure = { err ->
                     val msg = err.localizedMessage ?: "Download failed"
                     _uiState.update { it.copy(updateCheckState = UpdateCheckState.Error(msg)) }
-                    _snackbarMessages.tryEmit("Update download failed: $msg")
+                    _snackbarMessages.tryEmit(strings().updateDownloadFailed(msg))
                 }
             )
         }
@@ -1122,7 +1126,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                 }
-                _snackbarMessages.tryEmit("Allow installing updates from Ptichka, then tap Install")
+                _snackbarMessages.tryEmit(strings().allowInstallThenTap)
             }
 
             is InstallLaunchResult.Failed -> {
@@ -1151,7 +1155,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearWebCacheAndResync() {
         backend.clearWebCacheAndResync()
-        _snackbarMessages.tryEmit("Cleared X web cache — resyncing feed…")
+        _snackbarMessages.tryEmit(strings().cacheClearedResyncing)
     }
 
     fun updateThemeMode(mode: ThemeMode) {

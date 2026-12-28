@@ -81,6 +81,7 @@ import com.ptichka.client.ui.components.ReplyPosition
 import com.ptichka.client.ui.components.ShareHelper
 import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
+import com.ptichka.client.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -119,6 +120,7 @@ fun TweetDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val s = LocalAppStrings.current
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
     val currentRepliesCount by rememberUpdatedState(replies.size)
@@ -180,27 +182,27 @@ fun TweetDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Post", style = MaterialTheme.typography.titleLarge) },
+                title = { Text(s.postTitle, style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = s.back)
                     }
                 },
                 actions = {
                     IconButton(
                         onClick = {
-                            ShareHelper.copyToClipboard(context, focalTweet.statusUrl, "Post link")
-                            onFeedback("Link copied to clipboard")
+                            ShareHelper.copyToClipboard(context, focalTweet.statusUrl, s.copyLink)
+                            onFeedback(s.linkCopied)
                         }
                     ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy link")
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = s.copyLink)
                     }
                     IconButton(
                         onClick = {
-                            ShareHelper.shareText(context, focalTweet.statusUrl, "Share post")
+                            ShareHelper.shareText(context, focalTweet.statusUrl, s.sharePostChooser)
                         }
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = "Share post")
+                        Icon(Icons.Rounded.Share, contentDescription = s.sharePostChooser)
                     }
                 }
             )
@@ -260,7 +262,7 @@ fun TweetDetailScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Thread (${ancestors.size + 1 + threadContinuations.size} posts)",
+                                    text = s.threadBadge(ancestors.size + 1 + threadContinuations.size),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -364,7 +366,7 @@ fun TweetDetailScreen(
                         .padding(horizontal = 4.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = "Replies",
+                        text = s.repliesHeader,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -404,9 +406,9 @@ fun TweetDetailScreen(
                     ) {
                         Text(
                             text = if (focalTweet.replyCount > 0) {
-                                "No visible replies loaded yet (some replies on X may be hidden, from protected accounts, or deleted)"
+                                s.noVisibleRepliesHint
                             } else {
-                                "No replies loaded yet"
+                                s.noRepliesYet
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -426,7 +428,7 @@ fun TweetDetailScreen(
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Fetch replies")
+                            Text(s.fetchReplies)
                         }
                     }
                 }
@@ -477,7 +479,7 @@ fun TweetDetailScreen(
                             ) {
                                 LoadingIndicator(modifier = Modifier.size(22.dp))
                                 Text(
-                                    text = "Loading more replies…",
+                                    text = s.loadingMoreReplies,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -489,7 +491,7 @@ fun TweetDetailScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Load more replies")
+                                Text(s.loadMoreReplies)
                             }
                         }
                     }
@@ -543,7 +545,7 @@ fun TweetDetailScreen(
                         ) {
                             Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Reply")
+                            Text(s.reply)
                         }
                         Button(
                             onClick = { onQuoteClick(focalTweet) },
@@ -552,7 +554,7 @@ fun TweetDetailScreen(
                         ) {
                             Icon(Icons.Rounded.FormatQuote, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Quote")
+                            Text(s.quote)
                         }
                     }
                 }
@@ -569,7 +571,7 @@ fun TweetDetailScreen(
                 ) {
                     Icon(
                         imageVector = if (useExternalBrowser) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Public,
-                        contentDescription = "Open post in X Web"
+                        contentDescription = s.openPostInXWeb
                     )
                 }
             }

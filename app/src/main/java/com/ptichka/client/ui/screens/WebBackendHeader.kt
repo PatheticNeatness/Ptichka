@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.BackendStatus
+import com.ptichka.client.ui.i18n.LocalAppStrings
 
 @Composable
 fun WebBackendHeader(
@@ -37,6 +38,7 @@ fun WebBackendHeader(
     onDoneClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 2.dp,
@@ -50,12 +52,12 @@ fun WebBackendHeader(
                     .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 IconButton(onClick = onBackClick) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = s.back)
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isSignInMode) "Sign in to X" else "X Web",
+                        text = if (isSignInMode) s.webSignInTitle else s.webBrowserTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -69,7 +71,7 @@ fun WebBackendHeader(
                 }
 
                 IconButton(onClick = onReloadClick) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload page")
+                    Icon(Icons.Rounded.Refresh, contentDescription = s.reload)
                 }
 
                 if (isSignInMode) {
@@ -80,12 +82,12 @@ fun WebBackendHeader(
                     ) {
                         Icon(Icons.Rounded.Check, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
-                        Text("Done")
+                        Text(s.done)
                     }
                 } else {
                     Spacer(Modifier.width(4.dp))
                     FilledTonalIconButton(onClick = onDoneClick) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close X Web")
+                        Icon(Icons.Rounded.Close, contentDescription = s.closeXWeb)
                     }
                 }
             }
