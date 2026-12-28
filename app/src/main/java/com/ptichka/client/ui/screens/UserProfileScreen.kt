@@ -1,0 +1,463 @@
+package com.ptichka.client.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.ptichka.client.model.MediaItem
+import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.TweetTranslation
+import com.ptichka.client.model.UserProfile
+import com.ptichka.client.ui.components.AvatarBadge
+import com.ptichka.client.ui.components.TweetCard
+import com.ptichka.client.ui.components.formatCompactCount
+import com.ptichka.client.ui.components.formatTweetText
+
+private enum class ProfileFeedFilter(val label: String) {
+    POSTS("Posts"),
+    MEDIA("Media")
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun UserProfileScreen(
+    profile: UserProfile,
+    tweets: List<Tweet>,
+    translations: Map<String, TweetTranslation>,
+    targetLanguageCode: String,
+    isLoading: Boolean,
+    isOwnProfile: Boolean,
+    onBack: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onLoadMore: () -> Unit,
+    onTweetClick: (Tweet) -> Unit,
+    onAuthorClick: (TweetAuthor) -> Unit,
+    onLikeClick: (Tweet) -> Unit,
+    onRepostClick: (Tweet) -> Unit,
+    onQuoteClick: (Tweet) -> Unit,
+    onReplyClick: (Tweet) -> Unit,
+    onTranslateClick: (Tweet) -> Unit,
+    onToggleTranslationOriginal: (String) -> Unit,
+    onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedFilter by rememberSaveable(profile.handle) { mutableStateOf(ProfileFeedFilter.POSTS) }
+    val filteredTweets = if (selectedFilter == ProfileFeedFilter.MEDIA) {
+        tweets.filter { it.media.isNotEmpty() }
+    } else {
+        tweets
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+        ) {
+            item(key = "profile_header_${profile.handle}") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Banner + Back Button
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(172.dp)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    )
+                                )
+                            )
+                    ) {
+                        if (profile.bannerUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = profile.bannerUrl,
+                                contentDescription = "${profile.name} banner",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Black.copy(alpha = 0.45f),
+                                            Color.Transparent,
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0.65f)
+                                        )
+                                    )
+                                )
+                        )
+
+                        IconButton(
+                            onClick = onBack,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.45f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .statusBarsPadding()
+                                .padding(12.dp)
+                                .align(Alignment.TopStart)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+
+                    // Avatar + Follow Button row overlapping banner
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .offset(y = (-34).dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(3.dp, MaterialTheme.colorScheme.background),
+                            shadowElevation = 4.dp
+                        ) {
+                            Box(modifier = Modifier.padding(3.dp)) {
+                                AvatarBadge(
+                                    url = profile.avatarUrl,
+                                    name = profile.name,
+                                    sizeDp = 76
+                                )
+                            }
+                        }
+
+                        if (!isOwnProfile) {
+                            if (profile.isFollowing) {
+                                FilledTonalButton(
+                                    onClick = onToggleFollow,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                ) {
+                                    Text("Following")
+                                }
+                            } else {
+                                Button(
+                                    onClick = onToggleFollow,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                ) {
+                                    Text("Follow")
+                                }
+                            }
+                        }
+                    }
+
+                    // Profile identity, bio, metadata & stats
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset(y = (-20).dp)
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = profile.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (profile.isVerified) {
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Verified,
+                                    contentDescription = "Verified",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            if (profile.isProtected) {
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Protected account",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "@${profile.handle}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (profile.bio.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = formatTweetText(profile.bio, MaterialTheme.colorScheme.primary),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        val hasMeta = profile.location.isNotBlank() ||
+                            profile.website.isNotBlank() ||
+                            profile.joinedDate.isNotBlank()
+                        if (hasMeta) {
+                            Spacer(Modifier.height(10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (profile.location.isNotBlank()) {
+                                    ProfileMetaPill(Icons.Rounded.LocationOn, profile.location)
+                                }
+                                if (profile.website.isNotBlank()) {
+                                    ProfileMetaPill(
+                                        Icons.Rounded.Link,
+                                        profile.website.removePrefix("https://").removePrefix("http://")
+                                    )
+                                }
+                                if (profile.joinedDate.isNotBlank()) {
+                                    ProfileMetaPill(Icons.Rounded.CalendarMonth, "Joined ${profile.joinedDate}")
+                                }
+                            }
+                        }
+
+                        if (profile.followingCount != null || profile.followersCount != null || profile.postsCount != null) {
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                profile.followingCount?.let {
+                                    ProfileStatPill(
+                                        value = formatCompactCount(it).ifBlank { "0" },
+                                        label = "Following",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                profile.followersCount?.let {
+                                    ProfileStatPill(
+                                        value = formatCompactCount(it).ifBlank { "0" },
+                                        label = "Followers",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                profile.postsCount?.let {
+                                    ProfileStatPill(
+                                        value = formatCompactCount(it).ifBlank { "0" },
+                                        label = "Posts",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ProfileFeedFilter.entries.forEach { tab ->
+                                ToggleButton(
+                                    checked = selectedFilter == tab,
+                                    onCheckedChange = { if (it) selectedFilter = tab },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(tab.label, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isLoading && filteredTweets.isEmpty()) {
+                item(key = "profile_loading") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp)
+                    ) {
+                        ContainedLoadingIndicator()
+                    }
+                }
+            } else if (filteredTweets.isEmpty()) {
+                item(key = "profile_empty") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp, horizontal = 24.dp)
+                    ) {
+                        Text(
+                            text = if (selectedFilter == ProfileFeedFilter.MEDIA) {
+                                "No media posts loaded for @${profile.handle} yet"
+                            } else {
+                                "No posts loaded for @${profile.handle} yet"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                items(items = filteredTweets, key = { it.id }) { tweet ->
+                    TweetCard(
+                        tweet = tweet,
+                        translation = translations[tweet.id],
+                        targetLanguageCode = targetLanguageCode,
+                        onCardClick = { onTweetClick(tweet) },
+                        onAuthorClick = onAuthorClick,
+                        onLikeClick = { onLikeClick(tweet) },
+                        onRepostClick = { onRepostClick(tweet) },
+                        onQuoteClick = { onQuoteClick(tweet) },
+                        onReplyClick = { onReplyClick(tweet) },
+                        onTranslateClick = { onTranslateClick(tweet) },
+                        onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
+                        onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) },
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+
+                item(key = "profile_load_more") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp)
+                    ) {
+                        if (isLoading) {
+                            ContainedLoadingIndicator()
+                        } else {
+                            FilledTonalButton(
+                                onClick = onLoadMore,
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Load more posts")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileMetaPill(icon: ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ProfileStatPill(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

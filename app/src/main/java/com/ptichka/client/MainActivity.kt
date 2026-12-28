@@ -48,6 +48,7 @@ import com.ptichka.client.ui.screens.SearchScreen
 import com.ptichka.client.ui.screens.SettingsSheet
 import com.ptichka.client.ui.screens.SignInScreen
 import com.ptichka.client.ui.screens.TweetDetailScreen
+import com.ptichka.client.ui.screens.UserProfileScreen
 import com.ptichka.client.ui.screens.WebBackendHeader
 import com.ptichka.client.ui.state.PtichkaViewModel
 import com.ptichka.client.ui.theme.PtichkaTheme
@@ -82,12 +83,13 @@ private fun PtichkaRoot(
 
     val isAuthenticatedOrDemo = state.backendStatus.isSignedIn || state.backendStatus.isDemoMode
     val showWebViewFullScreen = state.isInSignInWebView ||
-        (isAuthenticatedOrDemo && state.selectedAppTab == AppTab.WEB_BACKEND && state.selectedDetailTweet == null)
+        (isAuthenticatedOrDemo && state.selectedAppTab == AppTab.WEB_BACKEND && state.selectedDetailTweet == null && state.viewedProfile == null)
 
     BackHandler(
         enabled = state.mediaViewer != null ||
             state.composerRequest != null ||
             state.selectedDetailTweet != null ||
+            state.viewedProfile != null ||
             state.isInSignInWebView ||
             state.selectedAppTab != AppTab.HOME
     ) {
@@ -95,6 +97,7 @@ private fun PtichkaRoot(
             state.mediaViewer != null -> viewModel.closeMediaViewer()
             state.composerRequest != null -> viewModel.closeComposer()
             state.selectedDetailTweet != null -> viewModel.closeTweetDetail()
+            state.viewedProfile != null -> viewModel.closeUserProfile()
             state.isInSignInWebView -> {
                 if (!viewModel.backend.goBackInWebView()) {
                     viewModel.cancelSignIn()
@@ -186,23 +189,56 @@ private fun PtichkaRoot(
                 )
             } else if (isAuthenticatedOrDemo && !state.isInSignInWebView) {
                 val detailTweet = state.selectedDetailTweet
+                val viewedProfile = state.viewedProfile
                 if (detailTweet != null) {
                     TweetDetailScreen(
                         focalTweet = detailTweet,
                         replies = state.detailReplies,
+                        translations = state.translations,
+                        targetLanguageCode = state.translationSettings.targetLanguageCode,
                         isLoading = state.backendStatus.isLoading,
                         onBack = viewModel::closeTweetDetail,
+                        onLoadMoreReplies = viewModel::loadMoreReplies,
+                        onAuthorClick = viewModel::openUserProfile,
                         onLikeClick = viewModel::toggleLike,
                         onRepostClick = viewModel::toggleRetweet,
                         onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
                         onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                        onTranslateClick = viewModel::translateTweet,
+                        onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
                         onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
                         onOpenReplyDetail = viewModel::openTweetDetail
+                    )
+                } else if (viewedProfile != null) {
+                    val ownHandle = state.currentUserProfile?.handle
+                        ?.takeIf { it.isNotBlank() }
+                        ?: state.backendStatus.activeUserHandle.orEmpty()
+                    UserProfileScreen(
+                        profile = viewedProfile,
+                        tweets = state.profileTweets,
+                        translations = state.translations,
+                        targetLanguageCode = state.translationSettings.targetLanguageCode,
+                        isLoading = state.backendStatus.isLoading,
+                        isOwnProfile = ownHandle.isNotBlank() && ownHandle.equals(viewedProfile.handle, ignoreCase = true),
+                        onBack = viewModel::closeUserProfile,
+                        onToggleFollow = viewModel::toggleFollowOnViewedProfile,
+                        onLoadMore = viewModel::loadMoreProfileTweets,
+                        onTweetClick = viewModel::openTweetDetail,
+                        onAuthorClick = viewModel::openUserProfile,
+                        onLikeClick = viewModel::toggleLike,
+                        onRepostClick = viewModel::toggleRetweet,
+                        onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
+                        onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                        onTranslateClick = viewModel::translateTweet,
+                        onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
+                        onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) }
                     )
                 } else {
                     when (state.selectedAppTab) {
                         AppTab.HOME -> FeedScreen(
                             tweets = state.homeTweets,
+                            translations = state.translations,
+                            targetLanguageCode = state.translationSettings.targetLanguageCode,
                             selectedFeedTab = state.selectedFeedTab,
                             backendStatus = state.backendStatus,
                             isRefreshing = state.isRefreshing,
@@ -213,10 +249,13 @@ private fun PtichkaRoot(
                             onRefresh = viewModel::refreshFeed,
                             onLoadMore = viewModel::loadMoreHome,
                             onTweetClick = viewModel::openTweetDetail,
+                            onAuthorClick = viewModel::openUserProfile,
                             onLikeClick = viewModel::toggleLike,
                             onRepostClick = viewModel::toggleRetweet,
                             onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
                             onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                            onTranslateClick = viewModel::translateTweet,
+                            onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
                             onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) },
                             onOpenSettingsSheet = { viewModel.setShowSettingsSheet(true) },
                             onSignInClick = viewModel::startSignIn,
@@ -227,6 +266,8 @@ private fun PtichkaRoot(
                         AppTab.SEARCH -> SearchScreen(
                             query = state.searchQuery,
                             results = state.searchTweets,
+                            translations = state.translations,
+                            targetLanguageCode = state.translationSettings.targetLanguageCode,
                             isLoading = state.backendStatus.isLoading,
                             chromeVisible = chromeVisible,
                             autoHideBars = state.appSettings.autoHideBarsOnScroll,
@@ -234,10 +275,13 @@ private fun PtichkaRoot(
                             onQueryChange = viewModel::updateSearchQuery,
                             onSubmitSearch = viewModel::submitSearch,
                             onTweetClick = viewModel::openTweetDetail,
+                            onAuthorClick = viewModel::openUserProfile,
                             onLikeClick = viewModel::toggleLike,
                             onRepostClick = viewModel::toggleRetweet,
                             onQuoteClick = { viewModel.openComposer(ComposerRequest.Quote(it)) },
                             onReplyClick = { viewModel.openComposer(ComposerRequest.Reply(it)) },
+                            onTranslateClick = viewModel::translateTweet,
+                            onToggleTranslationOriginal = viewModel::toggleTranslationOriginal,
                             onMediaClick = { tweet, items, idx -> viewModel.openMediaViewer(items, idx, tweet) }
                         )
 
@@ -253,6 +297,7 @@ private fun PtichkaRoot(
             val showFloatingBar = isAuthenticatedOrDemo &&
                 !state.isInSignInWebView &&
                 state.selectedDetailTweet == null &&
+                state.viewedProfile == null &&
                 state.mediaViewer == null
             AnimatedVisibility(
                 visible = showFloatingBar && (chromeVisible || state.selectedAppTab == AppTab.WEB_BACKEND),
@@ -319,12 +364,17 @@ private fun PtichkaRoot(
                 SettingsSheet(
                     settings = state.themeSettings,
                     appSettings = state.appSettings,
+                    translationSettings = state.translationSettings,
                     backendStatus = state.backendStatus,
+                    currentUserProfile = state.currentUserProfile,
                     updateState = state.updateCheckState,
                     onSelectMode = viewModel::updateThemeMode,
                     onSelectSeed = viewModel::updateColorSeed,
                     onToggleDynamicColor = viewModel::updateDynamicColor,
                     onUpdateAppSettings = viewModel::updateAppSettings,
+                    onUpdateTranslationSettings = viewModel::updateTranslationSettings,
+                    onRefreshCurrentUserProfile = viewModel::refreshCurrentUserProfile,
+                    onOpenOwnProfile = { viewModel.openUserProfileByHandle(it) },
                     onSignInClick = viewModel::startSignIn,
                     onSignOutClick = viewModel::signOut,
                     onOpenWebBackend = { viewModel.selectAppTab(AppTab.WEB_BACKEND) },

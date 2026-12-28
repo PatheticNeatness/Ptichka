@@ -111,9 +111,10 @@ object DemoFeedData {
                 avatarUrl = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&q=80",
                 isVerified = true
             ),
-            text = "Golden hour architecture study across 3 frames. Tap any photo to swipe through the pinch-to-zoom gallery.",
+            text = "夕暮れの京都を3枚の写真で切り取りました。タップしてピンチズームギャラリーをチェックしてみてください！",
             createdAt = "Mon Dec 28 04:10:00 +0000 2026",
             relativeTime = "6h",
+            lang = "ja",
             likeCount = 8240,
             retweetCount = 1420,
             replyCount = 112,

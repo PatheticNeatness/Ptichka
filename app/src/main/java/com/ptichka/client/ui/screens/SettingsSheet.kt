@@ -5,9 +5,12 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,28 +28,39 @@ import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,29 +71,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.BuildConfig
 import com.ptichka.client.data.AppReleaseInfo
+import com.ptichka.client.data.TweetTranslator
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.model.AppSettings
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
+import com.ptichka.client.model.CurrentUserProfile
 import com.ptichka.client.model.ThemeMode
 import com.ptichka.client.model.ThemeSettings
+import com.ptichka.client.model.TranslationEngine
+import com.ptichka.client.model.TranslationSettings
+import com.ptichka.client.ui.components.AvatarBadge
+import com.ptichka.client.ui.components.formatCompactCount
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     settings: ThemeSettings,
     appSettings: AppSettings,
+    translationSettings: TranslationSettings,
     backendStatus: BackendStatus,
+    currentUserProfile: CurrentUserProfile?,
     updateState: UpdateCheckState,
     onSelectMode: (ThemeMode) -> Unit,
     onSelectSeed: (ColorSeed) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onUpdateAppSettings: (AppSettings) -> Unit,
+    onUpdateTranslationSettings: (TranslationSettings) -> Unit,
+    onRefreshCurrentUserProfile: () -> Unit,
+    onOpenOwnProfile: (String) -> Unit,
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onOpenWebBackend: () -> Unit,
@@ -122,7 +151,7 @@ fun SettingsSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Manage your X session, feed behavior, appearance, and updates.",
+                text = "Manage your X profile, translation engine, feed behavior, appearance, and updates.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -130,11 +159,29 @@ fun SettingsSheet(
             Spacer(Modifier.height(20.dp))
 
             // ---- 1. Account Section ----
-            Text(
-                text = "Account",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Account",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (backendStatus.isSignedIn) {
+                    IconButton(
+                        onClick = onRefreshCurrentUserProfile,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh account info",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
 
             Surface(
@@ -144,62 +191,87 @@ fun SettingsSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
+                    val effectiveHandle = currentUserProfile?.handle?.takeIf { it.isNotBlank() }
+                        ?: backendStatus.activeUserHandle.orEmpty()
+                    val displayName = currentUserProfile?.name?.takeIf { it.isNotBlank() }
+                        ?: effectiveHandle.ifBlank {
+                            if (backendStatus.isSignedIn) "Signed in to X"
+                            else if (backendStatus.isDemoMode) "Demo Preview"
+                            else "Not signed in"
+                        }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (backendStatus.isSignedIn) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            },
-                            modifier = Modifier.size(46.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountCircle,
-                                    contentDescription = null,
-                                    tint = if (backendStatus.isSignedIn) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                )
+                        if (backendStatus.isSignedIn && !currentUserProfile?.avatarUrl.isNullOrBlank()) {
+                            AvatarBadge(
+                                url = currentUserProfile!!.avatarUrl,
+                                name = displayName,
+                                sizeDp = 50
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (backendStatus.isSignedIn) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                modifier = Modifier.size(50.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountCircle,
+                                        contentDescription = null,
+                                        tint = if (backendStatus.isSignedIn) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
                             }
                         }
 
                         Spacer(Modifier.width(12.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
-                            val titleText = when {
-                                backendStatus.isSignedIn && !backendStatus.activeUserHandle.isNullOrBlank() ->
-                                    "@${backendStatus.activeUserHandle}"
-                                backendStatus.isSignedIn -> "Signed in to X"
-                                backendStatus.isDemoMode -> "Demo Preview"
-                                else -> "Not signed in"
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (currentUserProfile?.isVerified == true) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Verified,
+                                        contentDescription = "Verified",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
-                            Text(
-                                text = titleText,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
 
-                            val statusLabel = when {
-                                backendStatus.isSignedIn -> "Active X Web session · ${backendStatus.capturedGraphQlOps} API ops"
-                                backendStatus.isDemoMode -> "Offline sample feed · Sign in for live X"
-                                else -> "Sign in with your X account to load feeds"
+                            val subLabel = when {
+                                effectiveHandle.isNotBlank() -> "@$effectiveHandle"
+                                backendStatus.isDemoMode -> "Offline sample feed"
+                                else -> "Sign in with your X account"
                             }
                             Text(
-                                text = statusLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = subLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        // Status Pill
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = when {
@@ -225,9 +297,105 @@ fun SettingsSheet(
                         }
                     }
 
+                    // Rich Account Metadata Details
+                    if (backendStatus.isSignedIn) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                if (effectiveHandle.isNotBlank()) {
+                                    AccountInfoRow(
+                                        icon = Icons.Rounded.AlternateEmail,
+                                        label = "Login",
+                                        value = "@$effectiveHandle"
+                                    )
+                                }
+                                AccountInfoRow(
+                                    icon = Icons.Rounded.Email,
+                                    label = "Email",
+                                    value = currentUserProfile?.email?.takeIf { it.isNotBlank() }
+                                        ?: "Not exposed by X web session"
+                                )
+                                if (!currentUserProfile?.language.isNullOrBlank()) {
+                                    AccountInfoRow(
+                                        icon = Icons.Rounded.Language,
+                                        label = "Account language",
+                                        value = TweetTranslator.languageDisplayName(currentUserProfile!!.language)
+                                    )
+                                }
+                                if (!currentUserProfile?.joinedDate.isNullOrBlank()) {
+                                    AccountInfoRow(
+                                        icon = Icons.Rounded.CalendarMonth,
+                                        label = "Joined",
+                                        value = currentUserProfile!!.joinedDate
+                                    )
+                                }
+                                AccountInfoRow(
+                                    icon = Icons.Rounded.Lock,
+                                    label = "Privacy",
+                                    value = if (currentUserProfile?.isProtected == true) "Protected" else "Public"
+                                )
+
+                                if (!currentUserProfile?.bio.isNullOrBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = currentUserProfile!!.bio,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (currentUserProfile?.followersCount != null ||
+                                    currentUserProfile?.followingCount != null ||
+                                    currentUserProfile?.postsCount != null
+                                ) {
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        currentUserProfile.followingCount?.let {
+                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, "Following")
+                                        }
+                                        currentUserProfile.followersCount?.let {
+                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, "Followers")
+                                        }
+                                        currentUserProfile.postsCount?.let {
+                                            MiniStatText(formatCompactCount(it).ifBlank { "0" }, "Posts")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(14.dp))
 
                     if (backendStatus.isSignedIn) {
+                        if (effectiveHandle.isNotBlank()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenOwnProfile(effectiveHandle)
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("View my profile (@$effectiveHandle)")
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -292,7 +460,180 @@ fun SettingsSheet(
 
             Spacer(Modifier.height(20.dp))
 
-            // ---- 2. Feed & Experience Settings ----
+            // ---- 2. Translation & AI Section ----
+            Text(
+                text = "Translation & AI",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    SettingsSwitchRow(
+                        title = "Auto-translate foreign posts",
+                        subtitle = "Automatically translate posts in other languages with source language badge",
+                        checked = translationSettings.autoTranslateForeignPosts,
+                        onCheckedChange = {
+                            onUpdateTranslationSettings(
+                                translationSettings.copy(autoTranslateForeignPosts = it)
+                            )
+                        }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Translate into",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        TweetTranslator.SUPPORTED_TARGET_LANGUAGES.forEach { (code, name) ->
+                            FilterChip(
+                                selected = translationSettings.targetLanguageCode == code,
+                                onClick = {
+                                    onUpdateTranslationSettings(
+                                        translationSettings.copy(targetLanguageCode = code)
+                                    )
+                                },
+                                label = { Text(name) },
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Translation provider",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TranslationEngine.entries.forEach { engine ->
+                            val selected = translationSettings.engine == engine
+                            Surface(
+                                onClick = {
+                                    val defaultModel = when (engine) {
+                                        TranslationEngine.GEMINI_AI ->
+                                            if (translationSettings.aiModel.isBlank() || translationSettings.aiModel.startsWith("gpt")) "gemini-2.5-flash" else translationSettings.aiModel
+                                        TranslationEngine.OPENAI_COMPATIBLE ->
+                                            if (translationSettings.aiModel.isBlank() || translationSettings.aiModel.startsWith("gemini")) "gpt-4o-mini" else translationSettings.aiModel
+                                        TranslationEngine.BUILT_IN -> translationSettings.aiModel
+                                    }
+                                    onUpdateTranslationSettings(
+                                        translationSettings.copy(engine = engine, aiModel = defaultModel)
+                                    )
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (engine == TranslationEngine.BUILT_IN) Icons.Rounded.Translate else Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(engine.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            engine.subtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (translationSettings.engine != TranslationEngine.BUILT_IN) {
+                        Spacer(Modifier.height(12.dp))
+
+                        if (translationSettings.engine == TranslationEngine.OPENAI_COMPATIBLE) {
+                            OutlinedTextField(
+                                value = translationSettings.aiBaseUrl,
+                                onValueChange = {
+                                    onUpdateTranslationSettings(translationSettings.copy(aiBaseUrl = it))
+                                },
+                                label = { Text("API Base URL") },
+                                placeholder = { Text("https://api.openai.com/v1") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        OutlinedTextField(
+                            value = translationSettings.aiModel,
+                            onValueChange = {
+                                onUpdateTranslationSettings(translationSettings.copy(aiModel = it))
+                            },
+                            label = { Text("Model name") },
+                            placeholder = {
+                                Text(
+                                    if (translationSettings.engine == TranslationEngine.GEMINI_AI) "gemini-2.5-flash" else "gpt-4o-mini"
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+
+                        OutlinedTextField(
+                            value = translationSettings.aiApiKey,
+                            onValueChange = {
+                                onUpdateTranslationSettings(translationSettings.copy(aiApiKey = it))
+                            },
+                            label = { Text("API Key (stored locally on device)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // ---- 3. Feed & Experience Settings ----
             Text(
                 text = "Feed & experience",
                 style = MaterialTheme.typography.titleSmall,
@@ -339,7 +680,7 @@ fun SettingsSheet(
 
             Spacer(Modifier.height(20.dp))
 
-            // ---- 3. App Updates Section ----
+            // ---- 4. App Updates Section ----
             Text(
                 text = "App updates",
                 style = MaterialTheme.typography.titleSmall,
@@ -605,7 +946,7 @@ fun SettingsSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Spacer(Modifier.height(18.dp))
 
-            // ---- 4. Appearance Section ----
+            // ---- 5. Appearance Section ----
             Text(
                 text = "Appearance",
                 style = MaterialTheme.typography.titleSmall,
@@ -730,6 +1071,57 @@ fun SettingsSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AccountInfoRow(
+    icon: ImageVector,
+    label: String,
+    value: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "$label:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun MiniStatText(value: String, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

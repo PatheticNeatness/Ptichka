@@ -59,6 +59,12 @@ object XWebScripts {
                 if (s.indexOf('/2/timeline/') !== -1 || s.indexOf('/1.1/statuses/') !== -1) {
                     return { queryId: '', opName: 'RestTimeline' };
                 }
+                if (s.indexOf('/1.1/account/settings.json') !== -1) {
+                    return { queryId: '', opName: 'AccountSettings' };
+                }
+                if (s.indexOf('/1.1/account/verify_credentials.json') !== -1) {
+                    return { queryId: '', opName: 'AccountCredentials' };
+                }
                 return null;
             }
 
@@ -71,21 +77,37 @@ object XWebScripts {
             }
 
             function maybeForwardPayload(opName, bodyText) {
-                if (!bodyText || bodyText.length < 40) return;
+                if (!bodyText || bodyText.length < 20) return;
                 var opLower = String(opName || '').toLowerCase();
-                // Only forward genuine timeline, thread, and search payloads so sidebar/profile/viewer
-                // stub objects never pollute the Home feed.
-                var isFeedOp =
+
+                if (opLower === 'accountsettings' || opLower === 'accountcredentials' || opLower === 'viewer') {
+                    notifyBridge('onAccountPayload', opName, bodyText);
+                    return;
+                }
+
+                if (opLower === 'userbyscreenname' || opLower === 'userbyrestid') {
+                    notifyBridge('onProfilePayload', opName, bodyText);
+                    return;
+                }
+
+                var isFeedOrThreadOrProfileOp =
                     opLower === 'hometimeline' ||
                     opLower === 'homelatesttimeline' ||
                     opLower === 'searchtimeline' ||
                     opLower === 'tweetdetail' ||
+                    opLower === 'tweetresultbyrestid' ||
+                    opLower === 'usertweets' ||
+                    opLower === 'usertweetsandreplies' ||
+                    opLower === 'usermedia' ||
                     opLower === 'resttimeline' ||
                     opLower.indexOf('hometimeline') !== -1 ||
                     opLower.indexOf('homelatest') !== -1 ||
-                    opLower.indexOf('followingtimeline') !== -1;
+                    opLower.indexOf('followingtimeline') !== -1 ||
+                    opLower.indexOf('tweetdetail') !== -1 ||
+                    opLower.indexOf('conversation') !== -1 ||
+                    opLower.indexOf('usertweets') !== -1;
 
-                if (isFeedOp && bodyText.indexOf('"tweet_results"') !== -1) {
+                if (isFeedOrThreadOrProfileOp && bodyText.indexOf('"tweet_results"') !== -1) {
                     notifyBridge('onGraphQlPayload', opName || 'Timeline', bodyText);
                 }
             }
@@ -754,6 +776,219 @@ object XWebScripts {
     val SCROLL_FEED_SCRIPT: String = """
         (function() {
             window.scrollBy({ top: 2200, behavior: 'smooth' });
+        })();
+    """.trimIndent()
+
+    val SCROLL_TO_REPLIES_SCRIPT: String = """
+        (function() {
+            try {
+                window.scrollBy({ top: 680, behavior: 'instant' });
+                if (window.__ptichkaScrapeNow) {
+                    setTimeout(function() { window.__ptichkaScrapeNow(); }, 600);
+                }
+            } catch (e) {}
+        })();
+    """.trimIndent()
+
+    val FETCH_CURRENT_USER_PROFILE_SCRIPT: String = """
+        (async function() {
+            try {
+                var merged = {
+                    id: '',
+                    name: '',
+                    handle: '',
+                    email: '',
+                    avatarUrl: '',
+                    bio: '',
+                    followersCount: null,
+                    followingCount: null,
+                    postsCount: null,
+                    language: '',
+                    isProtected: false,
+                    isVerified: false,
+                    joinedDate: ''
+                };
+
+                // 1. Read X's embedded __INITIAL_STATE__ if present
+                try {
+                    var st = window.__INITIAL_STATE__;
+                    if (st && st.session && st.session.user_id) {
+                        var uid = st.session.user_id;
+                        var u = st.entities && st.entities.users && st.entities.users.entities && st.entities.users.entities[uid];
+                        if (u) {
+                            merged.id = String(uid);
+                            merged.name = u.name || merged.name;
+                            merged.handle = u.screen_name || merged.handle;
+                            merged.avatarUrl = u.profile_image_url_https || merged.avatarUrl;
+                            merged.bio = u.description || merged.bio;
+                            if (typeof u.followers_count === 'number') merged.followersCount = u.followers_count;
+                            if (typeof u.friends_count === 'number') merged.followingCount = u.friends_count;
+                            if (typeof u.statuses_count === 'number') merged.postsCount = u.statuses_count;
+                            merged.isProtected = !!u.protected;
+                            merged.isVerified = !!(u.verified || u.is_blue_verified);
+                            merged.joinedDate = u.created_at || merged.joinedDate;
+                        }
+                    }
+                } catch (e) {}
+
+                var ct0 = window.__ptichkaGetCookie ? window.__ptichkaGetCookie('ct0') : '';
+                if (ct0) {
+                    var headers = {
+                        'authorization': window.__ptichkaBearer || "$X_WEB_BEARER",
+                        'x-csrf-token': ct0,
+                        'x-twitter-active-user': 'yes',
+                        'x-twitter-auth-type': 'OAuth2Session'
+                    };
+
+                    // 2. Fetch verify_credentials (name, handle, email, bio, counts, avatar, joined)
+                    try {
+                        var credResp = await fetch('https://x.com/i/api/1.1/account/verify_credentials.json?include_email=true&skip_status=true', {
+                            credentials: 'include',
+                            headers: headers
+                        });
+                        if (credResp.ok) {
+                            var c = await credResp.json();
+                            if (c) {
+                                merged.id = c.id_str || merged.id;
+                                merged.name = c.name || merged.name;
+                                merged.handle = c.screen_name || merged.handle;
+                                if (c.email) merged.email = c.email;
+                                merged.avatarUrl = c.profile_image_url_https || merged.avatarUrl;
+                                merged.bio = c.description || merged.bio;
+                                if (typeof c.followers_count === 'number') merged.followersCount = c.followers_count;
+                                if (typeof c.friends_count === 'number') merged.followingCount = c.friends_count;
+                                if (typeof c.statuses_count === 'number') merged.postsCount = c.statuses_count;
+                                merged.isProtected = !!c.protected;
+                                merged.isVerified = !!c.verified;
+                                merged.joinedDate = c.created_at || merged.joinedDate;
+                            }
+                        }
+                    } catch (e) {}
+
+                    // 3. Fetch account/settings.json (screen_name, language, protected, email/phone hints)
+                    try {
+                        var setResp = await fetch('https://x.com/i/api/1.1/account/settings.json', {
+                            credentials: 'include',
+                            headers: headers
+                        });
+                        if (setResp.ok) {
+                            var s = await setResp.json();
+                            if (s) {
+                                merged.handle = s.screen_name || merged.handle;
+                                merged.language = s.language || merged.language;
+                                if (typeof s.protected === 'boolean') merged.isProtected = s.protected;
+                            }
+                        }
+                    } catch (e) {}
+                }
+
+                // 4. DOM fallback for handle if API didn't return one
+                if (!merged.handle && window.__ptichkaDetectProfile) {
+                    merged.handle = window.__ptichkaDetectProfile() || '';
+                }
+
+                if (merged.handle || merged.name || merged.email) {
+                    if (window.PtichkaBridge && window.PtichkaBridge.onCurrentUserProfile) {
+                        window.PtichkaBridge.onCurrentUserProfile(JSON.stringify(merged));
+                    }
+                }
+            } catch (e) {}
+        })();
+    """.trimIndent()
+
+    val SCRAPE_DOM_PROFILE_SCRIPT: String = """
+        (function() {
+            try {
+                var userNameEl = document.querySelector('[data-testid="UserName"]');
+                if (!userNameEl) return;
+                var rawText = (userNameEl.innerText || '').trim();
+                var lines = rawText.split('\n').map(function(l) { return l.trim(); }).filter(Boolean);
+                var name = lines[0] || '';
+                var handle = '';
+                for (var i = 0; i < lines.length; i++) {
+                    if (lines[i].indexOf('@') === 0) {
+                        handle = lines[i].substring(1);
+                        break;
+                    }
+                }
+                if (!handle) {
+                    var pathParts = window.location.pathname.split('/').filter(Boolean);
+                    if (pathParts.length > 0) handle = pathParts[0];
+                }
+                if (!handle) return;
+
+                var bioEl = document.querySelector('[data-testid="UserDescription"]');
+                var locEl = document.querySelector('[data-testid="UserLocation"]');
+                var urlEl = document.querySelector('[data-testid="UserUrl"]');
+                var joinEl = document.querySelector('[data-testid="UserJoinDate"]');
+                var bannerImg = document.querySelector('a[href$="/header_photo"] img');
+                var avatarImg = document.querySelector('a[href$="/photo"] img, [data-testid="UserAvatar-Container-' + handle + '"] img');
+
+                function parseCountFromLink(selector) {
+                    var el = document.querySelector(selector);
+                    if (!el) return null;
+                    var t = (el.innerText || '').trim();
+                    var m = t.match(/([\d,.]+)\s*([KMB])?/i);
+                    if (!m) return null;
+                    var num = parseFloat(m[1].replace(/,/g, ''));
+                    if (isNaN(num)) return null;
+                    var mult = (m[2] || '').toUpperCase();
+                    if (mult === 'K') num *= 1000;
+                    else if (mult === 'M') num *= 1000000;
+                    else if (mult === 'B') num *= 1000000000;
+                    return Math.round(num);
+                }
+
+                var unfollowBtn = document.querySelector('[data-testid$="-unfollow"]');
+                var result = {
+                    name: name || handle,
+                    handle: handle,
+                    avatarUrl: avatarImg ? (avatarImg.getAttribute('src') || '') : '',
+                    bannerUrl: bannerImg ? (bannerImg.getAttribute('src') || '') : '',
+                    bio: bioEl ? (bioEl.innerText || '').trim() : '',
+                    location: locEl ? (locEl.innerText || '').trim() : '',
+                    website: urlEl ? (urlEl.innerText || '').trim() : '',
+                    joinedDate: joinEl ? (joinEl.innerText || '').replace(/^Joined\s+/i, '').trim() : '',
+                    followersCount: parseCountFromLink('a[href$="/verified_followers"], a[href$="/followers"]'),
+                    followingCount: parseCountFromLink('a[href$="/following"]'),
+                    isVerified: !!userNameEl.querySelector('[data-testid="icon-verified"]'),
+                    isFollowing: !!unfollowBtn
+                };
+
+                if (window.PtichkaBridge && window.PtichkaBridge.onDomProfile) {
+                    window.PtichkaBridge.onDomProfile(JSON.stringify(result));
+                }
+            } catch (e) {}
+        })();
+    """.trimIndent()
+
+    val TOGGLE_FOLLOW_ON_PROFILE_SCRIPT: String = """
+        (function() {
+            try {
+                var followBtn = document.querySelector('[data-testid$="-follow"]');
+                if (followBtn) {
+                    followBtn.click();
+                    if (window.PtichkaBridge && window.PtichkaBridge.onActionResult) {
+                        window.PtichkaBridge.onActionResult(JSON.stringify({ action: 'follow', following: true, ok: true }));
+                    }
+                    return;
+                }
+                var unfollowBtn = document.querySelector('[data-testid$="-unfollow"]');
+                if (unfollowBtn) {
+                    unfollowBtn.click();
+                    setTimeout(function() {
+                        var confirm = document.querySelector('[data-testid="confirmationSheetConfirm"]');
+                        if (confirm) confirm.click();
+                        if (window.PtichkaBridge && window.PtichkaBridge.onActionResult) {
+                            window.PtichkaBridge.onActionResult(JSON.stringify({ action: 'follow', following: false, ok: true }));
+                        }
+                    }, 350);
+                    return;
+                }
+                if (window.PtichkaBridge && window.PtichkaBridge.onActionResult) {
+                    window.PtichkaBridge.onActionResult(JSON.stringify({ action: 'follow', ok: false, error: 'Follow button not ready' }));
+                }
+            } catch (e) {}
         })();
     """.trimIndent()
 }

@@ -10,6 +10,7 @@ import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.DemoFeedData
 import com.ptichka.client.data.InstallLaunchResult
 import com.ptichka.client.data.ThemePreferences
+import com.ptichka.client.data.TweetTranslator
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.data.UpdateChecker
 import com.ptichka.client.data.UpdateInstaller
@@ -18,14 +19,18 @@ import com.ptichka.client.model.AppTab
 import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.ColorSeed
 import com.ptichka.client.model.ComposerRequest
+import com.ptichka.client.model.CurrentUserProfile
 import com.ptichka.client.model.FeedTab
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.MediaViewerPayload
 import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.ThemeMode
 import com.ptichka.client.model.ThemeSettings
+import com.ptichka.client.model.TranslationSettings
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.TweetTranslation
+import com.ptichka.client.model.UserProfile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,7 +46,9 @@ import java.io.File
 data class PtichkaUiState(
     val themeSettings: ThemeSettings = ThemeSettings(),
     val appSettings: AppSettings = AppSettings(),
+    val translationSettings: TranslationSettings = TranslationSettings(),
     val backendStatus: BackendStatus = BackendStatus(),
+    val currentUserProfile: CurrentUserProfile? = null,
     val isInSignInWebView: Boolean = false,
     val selectedAppTab: AppTab = AppTab.HOME,
     val selectedFeedTab: FeedTab = FeedTab.FOR_YOU,
@@ -50,6 +57,9 @@ data class PtichkaUiState(
     val searchTweets: List<Tweet> = emptyList(),
     val selectedDetailTweet: Tweet? = null,
     val detailReplies: List<Tweet> = emptyList(),
+    val viewedProfile: UserProfile? = null,
+    val profileTweets: List<Tweet> = emptyList(),
+    val translations: Map<String, TweetTranslation> = emptyMap(),
     val composerRequest: ComposerRequest? = null,
     val mediaViewer: MediaViewerPayload? = null,
     val showSettingsSheet: Boolean = false,
@@ -65,7 +75,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(
         PtichkaUiState(
             themeSettings = themePrefs.load(),
-            appSettings = themePrefs.loadAppSettings()
+            appSettings = themePrefs.loadAppSettings(),
+            translationSettings = themePrefs.loadTranslationSettings()
         )
     )
     val uiState: StateFlow<PtichkaUiState> = _uiState.asStateFlow()
@@ -86,6 +97,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         val signedIn = backend.checkAuthCookies()
         if (signedIn) {
             backend.loadHome(forceReload = true)
+            backend.fetchCurrentUserProfile()
         }
 
         // Separate For You & Following streams + optimistic overlay
@@ -123,6 +135,30 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                         isRefreshing = if (!status.isLoading) false else state.isRefreshing
                     )
                 }
+                maybeAutoTranslate(mergedHome)
+            }
+        }
+
+        viewModelScope.launch {
+            backend.currentUserProfile.collect { profile ->
+                _uiState.update { it.copy(currentUserProfile = profile) }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(
+                backend.viewedProfile,
+                backend.profileTweets,
+                localLikesOverride,
+                localRetweetsOverride
+            ) { profile, tweets, likeMap, rtMap ->
+                Pair(profile, tweets.map { applyOptimistic(it, likeMap, rtMap) })
+            }.collect { (profile, mergedProfileTweets) ->
+                _uiState.update { state ->
+                    if (state.backendStatus.isDemoMode) state
+                    else state.copy(viewedProfile = profile, profileTweets = mergedProfileTweets)
+                }
+                maybeAutoTranslate(mergedProfileTweets)
             }
         }
 
@@ -187,6 +223,7 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                         }
                         _snackbarMessages.tryEmit("Signed in to X! Syncing your timeline…")
                         backend.loadHome(forceReload = false)
+                        backend.fetchCurrentUserProfile()
                     }
                 }
             }
@@ -249,10 +286,14 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     // ---- Navigation ----
 
     fun selectAppTab(tab: AppTab) {
+        backend.clearTweetDetail()
+        backend.clearViewedProfile()
         _uiState.update {
             it.copy(
                 selectedAppTab = tab,
-                selectedDetailTweet = null
+                selectedDetailTweet = null,
+                viewedProfile = null,
+                profileTweets = emptyList()
             )
         }
     }
@@ -328,7 +369,164 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeTweetDetail() {
+        backend.clearTweetDetail()
         _uiState.update { it.copy(selectedDetailTweet = null, detailReplies = emptyList()) }
+    }
+
+    fun loadMoreReplies() {
+        if (_uiState.value.backendStatus.isDemoMode) return
+        backend.loadMoreReplies()
+    }
+
+    // ---- User Profiles ----
+
+    fun openUserProfile(author: TweetAuthor) {
+        openUserProfileByHandle(author.handle, author)
+    }
+
+    fun openUserProfileByHandle(handle: String, fallbackAuthor: TweetAuthor? = null) {
+        val clean = handle.trim().removePrefix("@")
+        if (clean.isBlank()) return
+        if (_uiState.value.backendStatus.isDemoMode) {
+            val allDemo = localDemoPosts.value + DemoFeedData.sampleTweets()
+            val authored = allDemo.filter { it.author.handle.equals(clean, ignoreCase = true) }
+            val a = fallbackAuthor ?: authored.firstOrNull()?.author ?: TweetAuthor(name = clean, handle = clean)
+            _uiState.update {
+                it.copy(
+                    selectedDetailTweet = null,
+                    viewedProfile = UserProfile(
+                        id = a.id,
+                        name = a.name,
+                        handle = a.handle,
+                        avatarUrl = a.avatarUrl,
+                        bio = "Demo profile for @${a.handle}. Sign in with X to browse live profiles and follow accounts.",
+                        followersCount = 12400,
+                        followingCount = 342,
+                        postsCount = authored.size.coerceAtLeast(1),
+                        joinedDate = "March 2024",
+                        isVerified = a.isVerified
+                    ),
+                    profileTweets = authored
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                selectedDetailTweet = null,
+                detailReplies = emptyList(),
+                viewedProfile = UserProfile(
+                    id = fallbackAuthor?.id.orEmpty(),
+                    name = fallbackAuthor?.name?.ifBlank { clean } ?: clean,
+                    handle = clean,
+                    avatarUrl = fallbackAuthor?.avatarUrl.orEmpty(),
+                    isVerified = fallbackAuthor?.isVerified == true
+                ),
+                profileTweets = emptyList()
+            )
+        }
+        backend.loadUserProfile(clean, fallbackAuthor)
+    }
+
+    fun closeUserProfile() {
+        backend.clearViewedProfile()
+        _uiState.update { it.copy(viewedProfile = null, profileTweets = emptyList()) }
+    }
+
+    fun toggleFollowOnViewedProfile() {
+        if (_uiState.value.backendStatus.isDemoMode) {
+            _uiState.update { state ->
+                val p = state.viewedProfile ?: return@update state
+                state.copy(viewedProfile = p.copy(isFollowing = !p.isFollowing))
+            }
+            return
+        }
+        backend.toggleFollowOnCurrentProfile()
+    }
+
+    fun loadMoreProfileTweets() {
+        if (_uiState.value.backendStatus.isDemoMode) return
+        backend.loadMoreProfileTweets()
+    }
+
+    // ---- Translation ----
+
+    fun translateTweet(tweet: Tweet) {
+        if (tweet.text.isBlank()) return
+        val existing = _uiState.value.translations[tweet.id]
+        if (existing?.isLoading == true) return
+
+        val settings = _uiState.value.translationSettings
+        _uiState.update { state ->
+            state.copy(
+                translations = state.translations + (
+                    tweet.id to TweetTranslation(
+                        translatedText = "",
+                        sourceLanguageCode = tweet.lang,
+                        sourceLanguageName = TweetTranslator.languageDisplayName(tweet.lang),
+                        providerLabel = settings.engine.label,
+                        isLoading = true
+                    )
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val result = TweetTranslator.translate(
+                text = tweet.text,
+                sourceLangHint = tweet.lang,
+                settings = settings
+            )
+            result.fold(
+                onSuccess = { translation ->
+                    _uiState.update { state ->
+                        state.copy(translations = state.translations + (tweet.id to translation))
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Translation failed"
+                    _uiState.update { state ->
+                        state.copy(
+                            translations = state.translations + (
+                                tweet.id to TweetTranslation(
+                                    translatedText = "",
+                                    sourceLanguageCode = tweet.lang,
+                                    sourceLanguageName = TweetTranslator.languageDisplayName(tweet.lang),
+                                    providerLabel = settings.engine.label,
+                                    isLoading = false,
+                                    error = msg
+                                )
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleTranslationOriginal(tweetId: String) {
+        _uiState.update { state ->
+            val current = state.translations[tweetId] ?: return@update state
+            state.copy(
+                translations = state.translations + (tweetId to current.copy(showOriginal = !current.showOriginal))
+            )
+        }
+    }
+
+    private fun maybeAutoTranslate(tweets: List<Tweet>) {
+        val tSettings = _uiState.value.translationSettings
+        if (!tSettings.autoTranslateForeignPosts) return
+        var started = 0
+        for (tweet in tweets) {
+            if (started >= 4) break
+            if (tweet.text.isBlank()) continue
+            if (_uiState.value.translations.containsKey(tweet.id)) continue
+            if (TweetTranslator.isForeignLanguage(tweet.lang, tSettings.targetLanguageCode)) {
+                started++
+                translateTweet(tweet)
+            }
+        }
     }
 
     // ---- Actions: Like, Repost, Quote, Reply, New Post ----
@@ -467,6 +665,33 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun setShowSettingsSheet(show: Boolean) {
         _uiState.update { it.copy(showSettingsSheet = show) }
+        if (show && _uiState.value.backendStatus.isSignedIn) {
+            backend.fetchCurrentUserProfile()
+        }
+    }
+
+    fun refreshCurrentUserProfile() {
+        if (_uiState.value.backendStatus.isSignedIn) {
+            backend.fetchCurrentUserProfile()
+            _snackbarMessages.tryEmit("Refreshing account profile…")
+        }
+    }
+
+    fun updateTranslationSettings(next: TranslationSettings) {
+        val prev = _uiState.value.translationSettings
+        themePrefs.saveTranslationSettings(next)
+        val clearCache = prev.engine != next.engine ||
+            prev.targetLanguageCode != next.targetLanguageCode ||
+            prev.aiModel != next.aiModel
+        _uiState.update { state ->
+            state.copy(
+                translationSettings = next,
+                translations = if (clearCache) emptyMap() else state.translations
+            )
+        }
+        if (next.autoTranslateForeignPosts) {
+            maybeAutoTranslate(_uiState.value.homeTweets)
+        }
     }
 
     fun checkForUpdates() {

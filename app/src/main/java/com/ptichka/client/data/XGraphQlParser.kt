@@ -1,10 +1,12 @@
 package com.ptichka.client.data
 
+import com.ptichka.client.model.CurrentUserProfile
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.MediaType
 import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.UserProfile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -261,6 +263,7 @@ object XGraphQlParser {
             text = cleanedText,
             createdAt = createdAt,
             relativeTime = formatRelativeTime(createdAt, nowMs),
+            lang = legacy.str("lang").orEmpty(),
             likeCount = legacy.int("favorite_count") ?: 0,
             retweetCount = legacy.int("retweet_count") ?: 0,
             replyCount = legacy.int("reply_count") ?: 0,
@@ -355,9 +358,135 @@ object XGraphQlParser {
             author = qAuthor,
             text = cleanText,
             createdAt = formatRelativeTime(createdAt, nowMs),
+            lang = qLegacy.str("lang").orEmpty(),
             media = qMedia,
             url = "https://x.com/${qAuthor.handle}/status/$qId"
         )
+    }
+
+    fun parseUserProfileFromGraphQl(rawJson: String): UserProfile? {
+        val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
+        val userResult = findUserResultObject(root) ?: return null
+        val legacy = userResult.obj("legacy")
+        val core = userResult.obj("core")
+
+        val handle = core?.str("screen_name") ?: legacy?.str("screen_name") ?: return null
+        val name = core?.str("name") ?: legacy?.str("name") ?: handle
+        val rawAvatar = userResult.obj("avatar")?.str("image_url")
+            ?: legacy?.str("profile_image_url_https")
+            ?: ""
+        val banner = legacy?.str("profile_banner_url").orEmpty()
+        val bio = legacy?.str("description").orEmpty()
+        val location = userResult.obj("location")?.str("location")
+            ?: legacy?.str("location")
+            ?: ""
+        val website = legacy?.obj("entities")?.obj("url")?.arr("urls")
+            ?.firstOrNull()?.let { (it as? JsonObject)?.str("expanded_url") ?: (it as? JsonObject)?.str("display_url") }
+            ?: legacy?.str("url")
+            ?: ""
+        val createdRaw = core?.str("created_at") ?: legacy?.str("created_at").orEmpty()
+        val joined = formatJoinedDate(createdRaw)
+
+        val isFollowing = userResult.obj("relationship_perspectives")?.bool("following")
+            ?: legacy?.bool("following")
+            ?: false
+
+        return UserProfile(
+            id = userResult.str("rest_id").orEmpty(),
+            name = name,
+            handle = handle,
+            avatarUrl = rawAvatar.replace("_normal.", "_400x400."),
+            bannerUrl = banner,
+            bio = bio,
+            location = location,
+            website = website,
+            joinedDate = joined,
+            followersCount = legacy?.int("followers_count"),
+            followingCount = legacy?.int("friends_count"),
+            postsCount = legacy?.int("statuses_count"),
+            isVerified = userResult.bool("is_blue_verified") == true || legacy?.bool("verified") == true,
+            isFollowing = isFollowing,
+            isProtected = userResult.obj("privacy")?.bool("protected") ?: (legacy?.bool("protected") == true)
+        )
+    }
+
+    fun parseCurrentUserProfileJson(rawJson: String): CurrentUserProfile? {
+        val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
+        val handle = obj.str("handle").orEmpty().removePrefix("@")
+        val name = obj.str("name").orEmpty()
+        val email = obj.str("email").orEmpty()
+        if (handle.isBlank() && name.isBlank() && email.isBlank()) return null
+
+        return CurrentUserProfile(
+            id = obj.str("id").orEmpty(),
+            name = name.ifBlank { handle },
+            handle = handle,
+            email = email,
+            avatarUrl = obj.str("avatarUrl").orEmpty().replace("_normal.", "_400x400."),
+            bio = obj.str("bio").orEmpty(),
+            followersCount = obj.int("followersCount"),
+            followingCount = obj.int("followingCount"),
+            postsCount = obj.int("postsCount"),
+            language = obj.str("language").orEmpty(),
+            isProtected = obj.bool("isProtected") == true,
+            isVerified = obj.bool("isVerified") == true,
+            joinedDate = formatJoinedDate(obj.str("joinedDate").orEmpty())
+        )
+    }
+
+    fun parseDomProfileJson(rawJson: String): UserProfile? {
+        val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
+        val handle = obj.str("handle").orEmpty().removePrefix("@")
+        if (handle.isBlank()) return null
+        return UserProfile(
+            name = obj.str("name").orEmpty().ifBlank { handle },
+            handle = handle,
+            avatarUrl = obj.str("avatarUrl").orEmpty().replace("_normal.", "_400x400."),
+            bannerUrl = obj.str("bannerUrl").orEmpty(),
+            bio = obj.str("bio").orEmpty(),
+            location = obj.str("location").orEmpty(),
+            website = obj.str("website").orEmpty(),
+            joinedDate = obj.str("joinedDate").orEmpty(),
+            followersCount = obj.int("followersCount"),
+            followingCount = obj.int("followingCount"),
+            isVerified = obj.bool("isVerified") == true,
+            isFollowing = obj.bool("isFollowing") == true
+        )
+    }
+
+    private fun findUserResultObject(element: JsonElement): JsonObject? {
+        when (element) {
+            is JsonObject -> {
+                val typename = element.str("__typename")
+                if (typename == "User" && (element.containsKey("legacy") || element.containsKey("core"))) {
+                    return element
+                }
+                val userNode = element.obj("user")?.obj("result")
+                if (userNode != null && (userNode.containsKey("legacy") || userNode.containsKey("core"))) {
+                    return userNode
+                }
+                for ((_, value) in element) {
+                    val found = findUserResultObject(value)
+                    if (found != null) return found
+                }
+            }
+            is JsonArray -> {
+                for (child in element) {
+                    val found = findUserResultObject(child)
+                    if (found != null) return found
+                }
+            }
+            else -> Unit
+        }
+        return null
+    }
+
+    private fun formatJoinedDate(raw: String): String {
+        if (raw.isBlank()) return ""
+        val parsed = runCatching { synchronized(twitterDateFormat) { twitterDateFormat.parse(raw) } }.getOrNull()
+            ?: return raw
+        val fmt = SimpleDateFormat("MMMM yyyy", Locale.ENGLISH)
+        return fmt.format(Date(parsed.time))
     }
 
     private fun extractMedia(legacy: JsonObject): List<MediaItem> {

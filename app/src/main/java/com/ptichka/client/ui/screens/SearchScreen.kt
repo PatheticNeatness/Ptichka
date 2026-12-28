@@ -52,6 +52,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.TweetCard
 import kotlinx.coroutines.delay
 
@@ -60,6 +62,8 @@ import kotlinx.coroutines.delay
 fun SearchScreen(
     query: String,
     results: List<Tweet>,
+    translations: Map<String, TweetTranslation>,
+    targetLanguageCode: String,
     isLoading: Boolean,
     chromeVisible: Boolean,
     autoHideBars: Boolean,
@@ -67,10 +71,13 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onTweetClick: (Tweet) -> Unit,
+    onAuthorClick: (TweetAuthor) -> Unit,
     onLikeClick: (Tweet) -> Unit,
     onRepostClick: (Tweet) -> Unit,
     onQuoteClick: (Tweet) -> Unit,
     onReplyClick: (Tweet) -> Unit,
+    onTranslateClick: (Tweet) -> Unit,
+    onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -141,11 +148,16 @@ fun SearchScreen(
                 items(items = results, key = { it.id }) { tweet ->
                     TweetCard(
                         tweet = tweet,
+                        translation = translations[tweet.id],
+                        targetLanguageCode = targetLanguageCode,
                         onCardClick = { onTweetClick(tweet) },
+                        onAuthorClick = onAuthorClick,
                         onLikeClick = { onLikeClick(tweet) },
                         onRepostClick = { onRepostClick(tweet) },
                         onQuoteClick = { onQuoteClick(tweet) },
                         onReplyClick = { onReplyClick(tweet) },
+                        onTranslateClick = { onTranslateClick(tweet) },
+                        onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
                         onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) }
                     )
                 }

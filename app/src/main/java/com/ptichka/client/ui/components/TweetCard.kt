@@ -26,8 +26,11 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,10 +50,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.ptichka.client.data.TweetTranslator
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.TweetTranslation
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TweetCard(
     tweet: Tweet,
@@ -61,13 +68,21 @@ fun TweetCard(
     onReplyClick: () -> Unit,
     onMediaClick: (List<MediaItem>, Int) -> Unit,
     modifier: Modifier = Modifier,
-    isFocal: Boolean = false
+    isFocal: Boolean = false,
+    translation: TweetTranslation? = null,
+    targetLanguageCode: String = "en",
+    onAuthorClick: (TweetAuthor) -> Unit = {},
+    onTranslateClick: () -> Unit = {},
+    onToggleTranslationOriginal: () -> Unit = {}
 ) {
     val cardColor = if (isFocal) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
+
+    val isForeign = TweetTranslator.isForeignLanguage(tweet.lang, targetLanguageCode)
+    val showTranslateTrigger = tweet.text.isNotBlank() && (isForeign || isFocal || translation != null)
 
     Surface(
         onClick = onCardClick,
@@ -107,10 +122,14 @@ fun TweetCard(
                 }
             }
 
-            // Author row
+            // Clickable author header -> opens UserProfileScreen
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onAuthorClick(tweet.author) }
+                    .padding(vertical = 2.dp)
             ) {
                 AvatarBadge(
                     url = tweet.author.avatarUrl,
@@ -185,6 +204,137 @@ fun TweetCard(
                 )
             }
 
+            // Translation trigger / inline translation card
+            if (showTranslateTrigger) {
+                Spacer(Modifier.height(8.dp))
+                when {
+                    translation == null -> {
+                        val langLabel = if (isForeign) {
+                            "Translate from ${TweetTranslator.languageDisplayName(tweet.lang)}"
+                        } else {
+                            "Translate post"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onTranslateClick)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = langLabel,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+
+                    translation.isLoading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) {
+                            LoadingIndicator(modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Translating…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    translation.error != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onTranslateClick)
+                        ) {
+                            Text(
+                                text = "${translation.error} · Tap to retry",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Translate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    val fromLabel = if (translation.sourceLanguageName != "Unknown") {
+                                        "Translated from ${translation.sourceLanguageName}"
+                                    } else {
+                                        "Translated"
+                                    }
+                                    Text(
+                                        text = "$fromLabel · ${translation.providerLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (translation.showOriginal) "Show translation" else "Hide",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = onToggleTranslationOriginal)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (!translation.showOriginal) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = formatTweetText(
+                                            text = translation.translatedText,
+                                            highlightColor = MaterialTheme.colorScheme.primary
+                                        ),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (tweet.media.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 MediaGrid(
@@ -197,6 +347,7 @@ fun TweetCard(
                 Spacer(Modifier.height(12.dp))
                 QuotedTweetCard(
                     quoted = quoted,
+                    onAuthorClick = onAuthorClick,
                     onMediaClick = { index -> onMediaClick(quoted.media, index) }
                 )
             }
@@ -271,7 +422,6 @@ fun AvatarBadge(
     name: String,
     sizeDp: Int = 42
 ) {
-    // Expressive rounded squircle avatar container
     val shape = RoundedCornerShape(15.dp)
     Box(
         contentAlignment = Alignment.Center,
@@ -289,7 +439,7 @@ fun AvatarBadge(
             )
         } else {
             Text(
-                text = name.firstOrNull()?.uppercase() ?: "X",
+                text = name.firstOrNull()?.uppercase() ?: "P",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -300,6 +450,7 @@ fun AvatarBadge(
 @Composable
 fun QuotedTweetCard(
     quoted: QuotedTweet,
+    onAuthorClick: (TweetAuthor) -> Unit = {},
     onMediaClick: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -317,7 +468,12 @@ fun QuotedTweetCard(
                 .fillMaxWidth()
                 .padding(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onAuthorClick(quoted.author) }
+            ) {
                 AvatarBadge(
                     url = quoted.author.avatarUrl,
                     name = quoted.author.name,
@@ -396,7 +552,6 @@ private fun ExpressiveActionPill(
         targetValue = if (active) activeContent else MaterialTheme.colorScheme.onSurfaceVariant,
         label = "pillContent"
     )
-    // Expressive shape morph: fuller pill when inactive, tighter squircle when active
     val cornerRadius by animateDpAsState(
         targetValue = if (active) 12.dp else 20.dp,
         animationSpec = spring(

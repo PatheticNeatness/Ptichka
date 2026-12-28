@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -37,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.TweetCard
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -44,12 +48,18 @@ import com.ptichka.client.ui.components.TweetCard
 fun TweetDetailScreen(
     focalTweet: Tweet,
     replies: List<Tweet>,
+    translations: Map<String, TweetTranslation>,
+    targetLanguageCode: String,
     isLoading: Boolean,
     onBack: () -> Unit,
+    onLoadMoreReplies: () -> Unit,
+    onAuthorClick: (TweetAuthor) -> Unit,
     onLikeClick: (Tweet) -> Unit,
     onRepostClick: (Tweet) -> Unit,
     onQuoteClick: (Tweet) -> Unit,
     onReplyClick: (Tweet) -> Unit,
+    onTranslateClick: (Tweet) -> Unit,
+    onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
     onOpenReplyDetail: (Tweet) -> Unit,
     modifier: Modifier = Modifier
@@ -115,11 +125,16 @@ fun TweetDetailScreen(
                 TweetCard(
                     tweet = focalTweet,
                     isFocal = true,
+                    translation = translations[focalTweet.id],
+                    targetLanguageCode = targetLanguageCode,
                     onCardClick = {},
+                    onAuthorClick = onAuthorClick,
                     onLikeClick = { onLikeClick(focalTweet) },
                     onRepostClick = { onRepostClick(focalTweet) },
                     onQuoteClick = { onQuoteClick(focalTweet) },
                     onReplyClick = { onReplyClick(focalTweet) },
+                    onTranslateClick = { onTranslateClick(focalTweet) },
+                    onToggleTranslationOriginal = { onToggleTranslationOriginal(focalTweet.id) },
                     onMediaClick = { items, idx -> onMediaClick(focalTweet, items, idx) }
                 )
             }
@@ -168,27 +183,58 @@ fun TweetDetailScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp)
+                            .padding(vertical = 20.dp)
                     ) {
                         Text(
                             text = "No replies loaded yet",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(10.dp))
+                        FilledTonalButton(
+                            onClick = onLoadMoreReplies,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Fetch replies")
+                        }
                     }
                 }
             } else {
                 items(items = replies, key = { it.id }) { reply ->
                     TweetCard(
                         tweet = reply,
+                        translation = translations[reply.id],
+                        targetLanguageCode = targetLanguageCode,
                         onCardClick = { onOpenReplyDetail(reply) },
+                        onAuthorClick = onAuthorClick,
                         onLikeClick = { onLikeClick(reply) },
                         onRepostClick = { onRepostClick(reply) },
                         onQuoteClick = { onQuoteClick(reply) },
                         onReplyClick = { onReplyClick(reply) },
+                        onTranslateClick = { onTranslateClick(reply) },
+                        onToggleTranslationOriginal = { onToggleTranslationOriginal(reply.id) },
                         onMediaClick = { items, idx -> onMediaClick(reply, items, idx) }
                     )
+                }
+
+                item(key = "replies_load_more") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onLoadMoreReplies,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Load more replies")
+                        }
+                    }
                 }
             }
         }

@@ -44,6 +44,7 @@ data class QuotedTweet(
     val author: TweetAuthor,
     val text: String,
     val createdAt: String,
+    val lang: String = "",
     val media: List<MediaItem> = emptyList(),
     val url: String = ""
 )
@@ -55,6 +56,7 @@ data class Tweet(
     val text: String,
     val createdAt: String,
     val relativeTime: String = "",
+    val lang: String = "",
     val likeCount: Int = 0,
     val retweetCount: Int = 0,
     val replyCount: Int = 0,
@@ -130,6 +132,69 @@ data class ThemeSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorSeed: ColorSeed = ColorSeed.VIBRANT_VIOLET,
     val useDynamicColor: Boolean = false
+)
+
+@Immutable
+data class CurrentUserProfile(
+    val id: String = "",
+    val name: String = "",
+    val handle: String = "",
+    val email: String = "",
+    val avatarUrl: String = "",
+    val bio: String = "",
+    val followersCount: Int? = null,
+    val followingCount: Int? = null,
+    val postsCount: Int? = null,
+    val language: String = "",
+    val isProtected: Boolean = false,
+    val isVerified: Boolean = false,
+    val joinedDate: String = ""
+)
+
+@Immutable
+data class UserProfile(
+    val id: String = "",
+    val name: String,
+    val handle: String,
+    val avatarUrl: String = "",
+    val bannerUrl: String = "",
+    val bio: String = "",
+    val location: String = "",
+    val website: String = "",
+    val joinedDate: String = "",
+    val followersCount: Int? = null,
+    val followingCount: Int? = null,
+    val postsCount: Int? = null,
+    val isVerified: Boolean = false,
+    val isFollowing: Boolean = false,
+    val isProtected: Boolean = false
+)
+
+enum class TranslationEngine(val label: String, val subtitle: String) {
+    BUILT_IN("Built-in Translate", "Fast automatic translation (no API key needed)"),
+    GEMINI_AI("Gemini AI", "Natural AI translation via Google Gemini API"),
+    OPENAI_COMPATIBLE("OpenAI / Custom AI", "OpenAI, OpenRouter, DeepSeek, or custom endpoint")
+}
+
+@Immutable
+data class TranslationSettings(
+    val engine: TranslationEngine = TranslationEngine.BUILT_IN,
+    val targetLanguageCode: String = "en",
+    val autoTranslateForeignPosts: Boolean = false,
+    val aiApiKey: String = "",
+    val aiModel: String = "gemini-2.5-flash",
+    val aiBaseUrl: String = "https://api.openai.com/v1"
+)
+
+@Immutable
+data class TweetTranslation(
+    val translatedText: String,
+    val sourceLanguageCode: String,
+    val sourceLanguageName: String,
+    val providerLabel: String,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val showOriginal: Boolean = false
 )
 
 @Immutable

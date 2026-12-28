@@ -17,8 +17,11 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.ptichka.client.data.XGraphQlParser
 import com.ptichka.client.model.BackendStatus
+import com.ptichka.client.model.CurrentUserProfile
 import com.ptichka.client.model.FeedTab
 import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.UserProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +77,21 @@ class XWebBackend(private val appContext: Context) {
 
     private val _detailTweets = MutableStateFlow<List<Tweet>>(emptyList())
     val detailTweets: StateFlow<List<Tweet>> = _detailTweets.asStateFlow()
+
+    private val _currentUserProfile = MutableStateFlow<CurrentUserProfile?>(null)
+    val currentUserProfile: StateFlow<CurrentUserProfile?> = _currentUserProfile.asStateFlow()
+
+    private val _viewedProfile = MutableStateFlow<UserProfile?>(null)
+    val viewedProfile: StateFlow<UserProfile?> = _viewedProfile.asStateFlow()
+
+    private val _profileTweets = MutableStateFlow<List<Tweet>>(emptyList())
+    val profileTweets: StateFlow<List<Tweet>> = _profileTweets.asStateFlow()
+
+    @Volatile
+    private var activeDetailTweetId: String? = null
+
+    @Volatile
+    private var activeProfileHandle: String? = null
 
     private val _events = MutableSharedFlow<BackendEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<BackendEvent> = _events.asSharedFlow()
@@ -169,8 +187,18 @@ class XWebBackend(private val appContext: Context) {
                     if (url != null && url.contains("/intent/tweet") && pendingIntentCompose != null) {
                         pendingIntentCompose = null
                         view.evaluateJavascript(XWebScripts.AUTO_SUBMIT_WEB_COMPOSER_SCRIPT, null)
-                    } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search") || url.contains("/status/"))) {
+                    } else if (url != null && url.contains("/status/")) {
                         scheduleDomScrapes(view)
+                        mainHandler.postDelayed({
+                            view.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                        }, 1500L)
+                    } else if (url != null && activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true)) {
+                        scheduleProfileScrapes(view)
+                    } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search"))) {
+                        scheduleDomScrapes(view)
+                        if (_currentUserProfile.value == null) {
+                            mainHandler.postDelayed({ fetchCurrentUserProfile() }, 1600L)
+                        }
                     }
                 }
 
@@ -205,6 +233,23 @@ class XWebBackend(private val appContext: Context) {
                 view.evaluateJavascript(XWebScripts.INSTALL_HOOK_SCRIPT, null)
                 view.evaluateJavascript(XWebScripts.SCRAPE_DOM_TWEETS_SCRIPT, null)
             }, d)
+        }
+    }
+
+    private fun scheduleProfileScrapes(view: WebView) {
+        val delays = longArrayOf(700L, 1900L, 3600L)
+        for (d in delays) {
+            mainHandler.postDelayed({
+                view.evaluateJavascript(XWebScripts.INSTALL_HOOK_SCRIPT, null)
+                view.evaluateJavascript(XWebScripts.SCRAPE_DOM_PROFILE_SCRIPT, null)
+                view.evaluateJavascript(XWebScripts.SCRAPE_DOM_TWEETS_SCRIPT, null)
+            }, d)
+        }
+    }
+
+    fun fetchCurrentUserProfile() {
+        mainHandler.post {
+            getOrCreateWebView().evaluateJavascript(XWebScripts.FETCH_CURRENT_USER_PROFILE_SCRIPT, null)
         }
     }
 
@@ -343,12 +388,75 @@ class XWebBackend(private val appContext: Context) {
     }
 
     fun loadTweetDetail(tweet: Tweet) {
+        activeDetailTweetId = tweet.id
+        activeProfileHandle = null
         _detailTweets.value = listOf(tweet)
         mainHandler.post {
             val wv = getOrCreateWebView()
-            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading thread…") }
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading thread & replies…") }
             wv.loadUrl(tweet.statusUrl)
         }
+    }
+
+    fun clearTweetDetail() {
+        activeDetailTweetId = null
+        _detailTweets.value = emptyList()
+    }
+
+    fun loadMoreReplies() {
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading more replies…") }
+            wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+            scheduleDomScrapes(wv)
+            mainHandler.postDelayed({
+                _status.update { it.copy(isLoading = false) }
+            }, 2200L)
+        }
+    }
+
+    fun loadUserProfile(handle: String, fallbackAuthor: TweetAuthor? = null) {
+        val cleanHandle = handle.trim().removePrefix("@")
+        if (cleanHandle.isBlank()) return
+        activeProfileHandle = cleanHandle
+        activeDetailTweetId = null
+        _profileTweets.value = emptyList()
+        _viewedProfile.value = UserProfile(
+            id = fallbackAuthor?.id.orEmpty(),
+            name = fallbackAuthor?.name?.ifBlank { cleanHandle } ?: cleanHandle,
+            handle = cleanHandle,
+            avatarUrl = fallbackAuthor?.avatarUrl.orEmpty(),
+            isVerified = fallbackAuthor?.isVerified == true
+        )
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading @$cleanHandle…") }
+            wv.loadUrl("https://x.com/$cleanHandle")
+        }
+    }
+
+    fun loadMoreProfileTweets() {
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading more posts…") }
+            wv.evaluateJavascript(XWebScripts.SCROLL_FEED_SCRIPT, null)
+            scheduleProfileScrapes(wv)
+            mainHandler.postDelayed({
+                _status.update { it.copy(isLoading = false) }
+            }, 2200L)
+        }
+    }
+
+    fun toggleFollowOnCurrentProfile() {
+        mainHandler.post {
+            getOrCreateWebView().evaluateJavascript(XWebScripts.TOGGLE_FOLLOW_ON_PROFILE_SCRIPT, null)
+        }
+    }
+
+    fun clearViewedProfile() {
+        activeProfileHandle = null
+        _viewedProfile.value = null
+        _profileTweets.value = emptyList()
     }
 
     fun toggleLike(tweetId: String, currentlyLiked: Boolean) {
@@ -415,6 +523,11 @@ class XWebBackend(private val appContext: Context) {
             _followingTweets.value = emptyList()
             _searchTweets.value = emptyList()
             _detailTweets.value = emptyList()
+            _profileTweets.value = emptyList()
+            _viewedProfile.value = null
+            _currentUserProfile.value = null
+            activeDetailTweetId = null
+            activeProfileHandle = null
             webView?.clearCache(true)
             loadHome(forceReload = true)
         }
@@ -430,6 +543,11 @@ class XWebBackend(private val appContext: Context) {
             _followingTweets.value = emptyList()
             _searchTweets.value = emptyList()
             _detailTweets.value = emptyList()
+            _profileTweets.value = emptyList()
+            _viewedProfile.value = null
+            _currentUserProfile.value = null
+            activeDetailTweetId = null
+            activeProfileHandle = null
             _status.value = BackendStatus(
                 isSignedIn = false,
                 isDemoMode = false,
@@ -454,13 +572,117 @@ class XWebBackend(private val appContext: Context) {
         }
 
         @JavascriptInterface
+        fun onCurrentUserProfile(jsonPayload: String) {
+            scope.launch {
+                val parsed = XGraphQlParser.parseCurrentUserProfileJson(jsonPayload) ?: return@launch
+                _currentUserProfile.update { prev ->
+                    if (prev == null) parsed
+                    else prev.copy(
+                        id = parsed.id.ifBlank { prev.id },
+                        name = parsed.name.ifBlank { prev.name },
+                        handle = parsed.handle.ifBlank { prev.handle },
+                        email = parsed.email.ifBlank { prev.email },
+                        avatarUrl = parsed.avatarUrl.ifBlank { prev.avatarUrl },
+                        bio = parsed.bio.ifBlank { prev.bio },
+                        followersCount = parsed.followersCount ?: prev.followersCount,
+                        followingCount = parsed.followingCount ?: prev.followingCount,
+                        postsCount = parsed.postsCount ?: prev.postsCount,
+                        language = parsed.language.ifBlank { prev.language },
+                        isProtected = parsed.isProtected,
+                        isVerified = parsed.isVerified || prev.isVerified,
+                        joinedDate = parsed.joinedDate.ifBlank { prev.joinedDate }
+                    )
+                }
+                if (parsed.handle.isNotBlank()) {
+                    _status.update { it.copy(activeUserHandle = parsed.handle) }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onAccountPayload(opName: String, body: String) {
+            scope.launch {
+                val lower = opName.lowercase()
+                if (lower == "viewer") {
+                    val prof = XGraphQlParser.parseUserProfileFromGraphQl(body)
+                    if (prof != null) {
+                        _currentUserProfile.update { prev ->
+                            CurrentUserProfile(
+                                id = prof.id.ifBlank { prev?.id.orEmpty() },
+                                name = prof.name.ifBlank { prev?.name.orEmpty() },
+                                handle = prof.handle.ifBlank { prev?.handle.orEmpty() },
+                                email = prev?.email.orEmpty(),
+                                avatarUrl = prof.avatarUrl.ifBlank { prev?.avatarUrl.orEmpty() },
+                                bio = prof.bio.ifBlank { prev?.bio.orEmpty() },
+                                followersCount = prof.followersCount ?: prev?.followersCount,
+                                followingCount = prof.followingCount ?: prev?.followingCount,
+                                postsCount = prof.postsCount ?: prev?.postsCount,
+                                language = prev?.language.orEmpty(),
+                                isProtected = prof.isProtected,
+                                isVerified = prof.isVerified,
+                                joinedDate = prof.joinedDate.ifBlank { prev?.joinedDate.orEmpty() }
+                            )
+                        }
+                        _status.update { it.copy(activeUserHandle = prof.handle) }
+                    }
+                } else {
+                    fetchCurrentUserProfile()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onProfilePayload(opName: String, body: String) {
+            scope.launch {
+                val parsed = XGraphQlParser.parseUserProfileFromGraphQl(body) ?: return@launch
+                val expected = activeProfileHandle
+                if (expected != null && parsed.handle.equals(expected, ignoreCase = true)) {
+                    _viewedProfile.value = parsed
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onDomProfile(jsonPayload: String) {
+            scope.launch {
+                val parsed = XGraphQlParser.parseDomProfileJson(jsonPayload) ?: return@launch
+                val expected = activeProfileHandle
+                if (expected != null && parsed.handle.equals(expected, ignoreCase = true)) {
+                    _viewedProfile.update { prev ->
+                        if (prev == null) parsed
+                        else prev.copy(
+                            name = prev.name.ifBlank { parsed.name },
+                            avatarUrl = prev.avatarUrl.ifBlank { parsed.avatarUrl },
+                            bannerUrl = prev.bannerUrl.ifBlank { parsed.bannerUrl },
+                            bio = prev.bio.ifBlank { parsed.bio },
+                            location = prev.location.ifBlank { parsed.location },
+                            website = prev.website.ifBlank { parsed.website },
+                            joinedDate = prev.joinedDate.ifBlank { parsed.joinedDate },
+                            followersCount = prev.followersCount ?: parsed.followersCount,
+                            followingCount = prev.followingCount ?: parsed.followingCount,
+                            isVerified = prev.isVerified || parsed.isVerified,
+                            isFollowing = parsed.isFollowing
+                        )
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onGraphQlPayload(opName: String, body: String) {
             scope.launch {
                 val lower = opName.lowercase()
                 val curUrl = _status.value.currentUrl
                 val isSearch = lower.contains("search") || curUrl.contains("/search")
-                val isDetail = lower.contains("tweetdetail") || curUrl.contains("/status/")
-                val isHomeTimeline = !isSearch && !isDetail
+                val isDetail = lower.contains("tweetdetail") ||
+                    lower.contains("conversation") ||
+                    lower.contains("tweetresultbyrestid") ||
+                    activeDetailTweetId != null ||
+                    curUrl.contains("/status/")
+                val isUserProfile = lower.contains("usertweets") ||
+                    lower.contains("usermedia") ||
+                    (activeProfileHandle != null && !isDetail && !isSearch)
+                val isHomeTimeline = !isSearch && !isDetail && !isUserProfile
 
                 val parsed = XGraphQlParser.parseTweetsFromGraphQl(
                     rawJson = body,
@@ -487,6 +709,18 @@ class XWebBackend(private val appContext: Context) {
                             it.copy(
                                 isLoading = false,
                                 lastSyncMessage = "Loaded ${parsed.size} posts in thread"
+                            )
+                        }
+                    }
+
+                    isUserProfile -> {
+                        _profileTweets.update { existing ->
+                            if (shouldReset) parsed else mergeTweets(existing, parsed)
+                        }
+                        _status.update {
+                            it.copy(
+                                isLoading = false,
+                                lastSyncMessage = "Loaded ${parsed.size} profile posts"
                             )
                         }
                     }
@@ -531,14 +765,19 @@ class XWebBackend(private val appContext: Context) {
                             it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} search posts")
                         }
                     }
-                    url.contains("/status/") -> {
+                    url.contains("/status/") || activeDetailTweetId != null -> {
                         _detailTweets.update { existing -> mergeDomFallback(existing, parsed) }
                         _status.update {
                             it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} thread posts")
                         }
                     }
+                    activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true) -> {
+                        _profileTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        _status.update {
+                            it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} profile posts")
+                        }
+                    }
                     else -> {
-                        // Only merge DOM fallback into the tab that X Web actually has selected
                         val targetTab = when (detectedTab) {
                             "following" -> FeedTab.FOLLOWING
                             "for_you" -> FeedTab.FOR_YOU
@@ -549,8 +788,6 @@ class XWebBackend(private val appContext: Context) {
                         } else {
                             _forYouTweets
                         }
-                        // Only use DOM fallback when GraphQL hasn't already populated this tab
-                        // so we don't append noisy DOM-scraped cards into a clean GraphQL feed
                         if (targetFlow.value.isEmpty()) {
                             targetFlow.update { existing -> mergeDomFallback(existing, parsed) }
                             _status.update {
@@ -647,6 +884,23 @@ class XWebBackend(private val appContext: Context) {
                         _events.tryEmit(
                             BackendEvent.ActionFeedback(
                                 message = error.ifBlank { "Open Web Backend tab to finish posting" },
+                                isError = true
+                            )
+                        )
+                    }
+                }
+
+                "follow" -> {
+                    if (ok) {
+                        val following = obj.optBoolean("following", false)
+                        _viewedProfile.update { it?.copy(isFollowing = following) }
+                        _events.tryEmit(
+                            BackendEvent.ActionFeedback(if (following) "Following" else "Unfollowed")
+                        )
+                    } else {
+                        _events.tryEmit(
+                            BackendEvent.ActionFeedback(
+                                message = error.ifBlank { "Could not toggle follow" },
                                 isError = true
                             )
                         )

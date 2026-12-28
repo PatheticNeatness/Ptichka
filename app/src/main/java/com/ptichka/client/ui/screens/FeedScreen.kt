@@ -64,6 +64,8 @@ import com.ptichka.client.model.BackendStatus
 import com.ptichka.client.model.FeedTab
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.Tweet
+import com.ptichka.client.model.TweetAuthor
+import com.ptichka.client.model.TweetTranslation
 import com.ptichka.client.ui.components.TweetCard
 import kotlinx.coroutines.delay
 
@@ -71,6 +73,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun FeedScreen(
     tweets: List<Tweet>,
+    translations: Map<String, TweetTranslation>,
+    targetLanguageCode: String,
     selectedFeedTab: FeedTab,
     backendStatus: BackendStatus,
     isRefreshing: Boolean,
@@ -81,10 +85,13 @@ fun FeedScreen(
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onTweetClick: (Tweet) -> Unit,
+    onAuthorClick: (TweetAuthor) -> Unit,
     onLikeClick: (Tweet) -> Unit,
     onRepostClick: (Tweet) -> Unit,
     onQuoteClick: (Tweet) -> Unit,
     onReplyClick: (Tweet) -> Unit,
+    onTranslateClick: (Tweet) -> Unit,
+    onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
     onOpenSettingsSheet: () -> Unit,
     onSignInClick: () -> Unit,
@@ -190,11 +197,16 @@ fun FeedScreen(
                     items(items = tweets, key = { it.id }) { tweet ->
                         TweetCard(
                             tweet = tweet,
+                            translation = translations[tweet.id],
+                            targetLanguageCode = targetLanguageCode,
                             onCardClick = { onTweetClick(tweet) },
+                            onAuthorClick = onAuthorClick,
                             onLikeClick = { onLikeClick(tweet) },
                             onRepostClick = { onRepostClick(tweet) },
                             onQuoteClick = { onQuoteClick(tweet) },
                             onReplyClick = { onReplyClick(tweet) },
+                            onTranslateClick = { onTranslateClick(tweet) },
+                            onToggleTranslationOriginal = { onToggleTranslationOriginal(tweet.id) },
                             onMediaClick = { items, idx -> onMediaClick(tweet, items, idx) }
                         )
                     }
