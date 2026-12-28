@@ -34,10 +34,11 @@ object XWebScripts {
             window.__ptichkaLastUrl = String(window.location ? window.location.href : '');
             window.__ptichkaLastScrapeMs = 0;
 
-            function notifyBridge(method, a, b) {
+            function notifyBridge(method, a, b, c) {
                 try {
                     if (window.PtichkaBridge && typeof window.PtichkaBridge[method] === 'function') {
-                        if (b !== undefined) window.PtichkaBridge[method](a, b);
+                        if (c !== undefined) window.PtichkaBridge[method](a, b, c);
+                        else if (b !== undefined) window.PtichkaBridge[method](a, b);
                         else window.PtichkaBridge[method](a);
                     }
                 } catch (e) {}
@@ -1219,7 +1220,16 @@ object XWebScripts {
                     var onStatusFocalId = statusPathM ? statusPathM[1] : '';
 
                     // On /status/ pages, locate X's "Discover more" / "More posts" / "Узнать больше" divider
-                    // so we NEVER scrape unrelated recommended posts rendered below the actual replies.
+                    // ONLY AFTER the focal tweet so we NEVER cut off replies or the focal post itself.
+                    var focalArtEl = null;
+                    if (onStatusFocalId) {
+                        for (var fi2 = 0; fi2 < articles.length; fi2++) {
+                            if (articles[fi2].querySelector('a[href*="/status/' + onStatusFocalId + '"]')) {
+                                focalArtEl = articles[fi2];
+                                break;
+                            }
+                        }
+                    }
                     var discoverCutoffEl = null;
                     if (onStatusFocalId) {
                         try {
@@ -1227,6 +1237,7 @@ object XWebScripts {
                             for (var hi = 0; hi < headings.length; hi++) {
                                 var hEl = headings[hi];
                                 if (hEl.closest('article')) continue;
+                                if (focalArtEl && (focalArtEl.compareDocumentPosition(hEl) & 4) === 0) continue;
                                 var hTxt = (hEl.innerText || '').trim().toLowerCase();
                                 if (hTxt === 'discover more' || hTxt === 'more posts' || hTxt === 'more tweets' ||
                                     hTxt === 'you might like' || hTxt === 'sourced from across x' ||
@@ -1238,6 +1249,36 @@ object XWebScripts {
                                 }
                             }
                         } catch (e) {}
+                    }
+                    window.__ptichkaLastDiscoverEl = discoverCutoffEl;
+
+                    // Extract text INCLUDING Twemoji <img alt="🔥"> so emoji-only replies are never dropped!
+                    function extractTextWithEmoji(el) {
+                        if (!el) return '';
+                        var raw = (el.innerText || '').trim();
+                        var emojiImgs = el.querySelectorAll('img[alt]');
+                        if (!emojiImgs || emojiImgs.length === 0) return raw;
+                        var out = '';
+                        function collectNodes(node) {
+                            if (!node) return;
+                            if (node.nodeType === 3) {
+                                out += node.nodeValue || '';
+                            } else if (node.nodeType === 1) {
+                                var tag = node.tagName;
+                                if (tag === 'IMG') {
+                                    var alt = node.getAttribute('alt') || '';
+                                    if (alt) out += alt;
+                                } else if (tag === 'BR') {
+                                    out += '\n';
+                                } else {
+                                    for (var ci = 0; ci < node.childNodes.length; ci++) {
+                                        collectNodes(node.childNodes[ci]);
+                                    }
+                                }
+                            }
+                        }
+                        collectNodes(el);
+                        return out.trim() || raw;
                     }
 
                     var results = [];
@@ -1331,7 +1372,7 @@ object XWebScripts {
                         var text = '';
                         for (var te = 0; te < textEls.length; te++) {
                             if (quoteBox && quoteBox.contains(textEls[te])) continue;
-                            text = (textEls[te].innerText || '').trim();
+                            text = extractTextWithEmoji(textEls[te]);
                             break;
                         }
                         if (!text) {
@@ -1342,8 +1383,8 @@ object XWebScripts {
                                 if (quoteBox && quoteBox.contains(candEl)) continue;
                                 if (candEl.closest('button, [role="button"], time, nav')) continue;
                                 if (userNameEl && userNameEl.contains(candEl)) continue;
-                                var lt = (candEl.innerText || '').trim();
-                                if (!lt || lt.length < 2) continue;
+                                var lt = extractTextWithEmoji(candEl);
+                                if (!lt) continue;
                                 if (lt === name || lt === '@' + handle || lt === '·' || lt === '•') continue;
                                 if (/^(follow|following|subscribe|translate|show more|репост|читать|подписаться)$/i.test(lt)) continue;
                                 if (/^\d+([.,]\d+)?\s*[kmbтысмлн]*$/i.test(lt)) continue;
@@ -1564,19 +1605,21 @@ object XWebScripts {
                         var media = [];
                         var seenMedia = {};
                         function addDomPhoto(src, alt) {
-                            if (!src || src.indexOf('pbs.twimg.com') === -1) return;
+                            if (!src) return;
+                            var isTwMedia = src.indexOf('pbs.twimg.com') !== -1 || src.indexOf('tenor.com') !== -1;
+                            if (!isTwMedia) return;
                             if (src.indexOf('profile_images') !== -1 || src.indexOf('/emoji/') !== -1) return;
                             var key = src.split('?')[0];
                             if (seenMedia[key]) return;
                             seenMedia[key] = true;
                             media.push({
-                                type: 'photo',
+                                type: src.indexOf('tweet_video_thumb') !== -1 ? 'gif' : 'photo',
                                 url: src,
                                 thumbnailUrl: src,
                                 alt: alt || ''
                             });
                         }
-                        var imgs = art.querySelectorAll('[data-testid="tweetPhoto"] img, a[href*="/photo/"] img, [data-testid="card.layoutLarge.media"] img, img[src*="pbs.twimg.com/media/"]');
+                        var imgs = art.querySelectorAll('[data-testid="tweetPhoto"] img, a[href*="/photo/"] img, [data-testid="card.layoutLarge.media"] img, img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/tweet_video_thumb/"], img[src*="pbs.twimg.com/ext_tw_video_thumb/"], img[src*="tenor.com"]');
                         for (var j = 0; j < imgs.length; j++) {
                             if (quoteBox && quoteBox.contains(imgs[j])) continue;
                             addDomPhoto(imgs[j].getAttribute('src'), imgs[j].getAttribute('alt') || '');
@@ -1710,14 +1753,31 @@ object XWebScripts {
                         });
                     }
 
-                    // Always merge Relay RecordSource + SSR script extraction when DOM has <= 1 tweet
+                    // On /status/ pages, ALWAYS merge Relay RecordSource + SSR script extraction (not just when <= 1)
+                    // so off-screen virtualized replies and exact conversationId/inReplyTo metadata are always captured!
                     var relayExtracted = [];
-                    if (results.length <= 1 && window.__ptichkaScrapeRelayAndSsr) {
+                    if ((onStatusFocalId || results.length <= 1) && window.__ptichkaScrapeRelayAndSsr) {
                         relayExtracted = window.__ptichkaScrapeRelayAndSsr() || [];
+                        var byIdIdx = {};
+                        for (var ei = 0; ei < results.length; ei++) byIdIdx[results[ei].id] = ei;
                         for (var ri = 0; ri < relayExtracted.length; ri++) {
                             var rtItem = relayExtracted[ri];
-                            if (rtItem && rtItem.id && !seen[rtItem.id]) {
+                            if (!rtItem || !rtItem.id) continue;
+                            if (seen[rtItem.id]) {
+                                // Enrich DOM item with Relay's authoritative metadata (conversationId, inReplyTo, counts, media)
+                                var existing = results[byIdIdx[rtItem.id]];
+                                if (existing) {
+                                    if (!existing.conversationId && rtItem.conversationId) existing.conversationId = rtItem.conversationId;
+                                    if (!existing.inReplyToTweetId && rtItem.inReplyToTweetId) existing.inReplyToTweetId = rtItem.inReplyToTweetId;
+                                    if (!existing.replyingTo && rtItem.replyingTo) existing.replyingTo = rtItem.replyingTo;
+                                    if (!existing.text && rtItem.text) existing.text = rtItem.text;
+                                    if (rtItem.likeCount > existing.likeCount) existing.likeCount = rtItem.likeCount;
+                                    if (rtItem.replyCount > existing.replyCount) existing.replyCount = rtItem.replyCount;
+                                    if (rtItem.retweetCount > existing.retweetCount) existing.retweetCount = rtItem.retweetCount;
+                                }
+                            } else {
                                 seen[rtItem.id] = true;
+                                byIdIdx[rtItem.id] = results.length;
                                 results.push(rtItem);
                             }
                         }
@@ -1725,7 +1785,8 @@ object XWebScripts {
 
                     if (results.length > 0) {
                         var activeTab = window.__ptichkaDetectActiveTab ? window.__ptichkaDetectActiveTab() : 'unknown';
-                        notifyBridge('onDomTweets', activeTab, JSON.stringify(results));
+                        var pageUrlNow = String(window.location ? window.location.href : '');
+                        notifyBridge('onDomTweets', activeTab, JSON.stringify(results), pageUrlNow);
                     } else {
                         var docTitle = String(document.title || '').replace(/\s+/g, ' ').trim().substring(0, 18);
                         var hasTsr = (typeof window['$' + '_TSR'] !== 'undefined' || typeof window.__TSR_SSR__ !== 'undefined') ? 1 : 0;
@@ -1734,6 +1795,70 @@ object XWebScripts {
                     return results.length;
                 } catch (e) {
                     notifyBridge('onDomDebug', 'err=' + String(e).substring(0, 60));
+                    return 0;
+                }
+            };
+
+            // Expand X's "Show probable spam" / "Show additional replies" / "Показать вероятный спам" prompts
+            // strictly BEFORE the "Discover more" divider and outside <article> cards.
+            window.__ptichkaExpandHiddenReplies = function() {
+                try {
+                    if (String(window.location ? window.location.pathname : '').indexOf('/status/') === -1) return 0;
+                    var cutoff = window.__ptichkaLastDiscoverEl || null;
+                    var rootCol = document.querySelector('[data-testid="primaryColumn"], main') || document;
+                    var candidates = rootCol.querySelectorAll('button, [role="button"], a');
+                    var now = Date.now();
+                    var clicked = 0;
+                    for (var b = 0; b < candidates.length; b++) {
+                        var el = candidates[b];
+                        if (el.closest('article')) continue;
+                        if (cutoff && (cutoff.compareDocumentPosition(el) & 4) !== 0) continue;
+                        if (el.__ptichkaExpandTs && (now - el.__ptichkaExpandTs) < 4000) continue;
+                        var bt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                        if (!bt || bt.length > 160) continue;
+                        var isReplyExpander =
+                            bt.indexOf('show replies') !== -1 ||
+                            bt.indexOf('show more replies') !== -1 ||
+                            bt.indexOf('show additional replies') !== -1 ||
+                            bt.indexOf('probable spam') !== -1 ||
+                            bt.indexOf('offensive content') !== -1 ||
+                            bt.indexOf('show hidden') !== -1 ||
+                            bt.indexOf('more replies') !== -1 ||
+                            bt.indexOf('показать ответы') !== -1 ||
+                            bt.indexOf('показать больше ответов') !== -1 ||
+                            bt.indexOf('дополнительные ответы') !== -1 ||
+                            bt.indexOf('вероятный спам') !== -1 ||
+                            bt.indexOf('скрытые ответы') !== -1 ||
+                            bt.indexOf('показать спам') !== -1 ||
+                            bt.indexOf('mostrar respuestas') !== -1 ||
+                            bt.indexOf('mostrar más respuestas') !== -1 ||
+                            bt.indexOf('afficher les réponses') !== -1 ||
+                            bt.indexOf('antworten anzeigen') !== -1 ||
+                            bt === 'show' ||
+                            bt === 'show more' ||
+                            bt === 'показать' ||
+                            bt === 'показать ещё' ||
+                            bt === 'показать еще';
+                        if (isReplyExpander) {
+                            // If text is bare "show"/"показать", ensure parent context mentions spam/replies/hidden
+                            if (bt === 'show' || bt === 'показать') {
+                                var pTxt = ((el.parentElement && el.parentElement.innerText) || '').toLowerCase();
+                                var gpTxt = ((el.parentElement && el.parentElement.parentElement && el.parentElement.parentElement.innerText) || '').toLowerCase();
+                                var ctx = pTxt + ' ' + gpTxt;
+                                if (ctx.indexOf('spam') === -1 && ctx.indexOf('спам') === -1 &&
+                                    ctx.indexOf('repl') === -1 && ctx.indexOf('ответ') === -1 &&
+                                    ctx.indexOf('offensive') === -1 && ctx.indexOf('оскорб') === -1 &&
+                                    ctx.indexOf('hidden') === -1 && ctx.indexOf('скрыт') === -1) {
+                                    continue;
+                                }
+                            }
+                            el.__ptichkaExpandTs = now;
+                            el.click();
+                            clicked++;
+                        }
+                    }
+                    return clicked;
+                } catch (e) {
                     return 0;
                 }
             };
@@ -2852,18 +2977,8 @@ object XWebScripts {
                         clearInterval(window.__ptichkaReplyScrollTimer);
                         return;
                     }
-                    // Click any "Show replies" / "Show more replies" / "Show probable spam" buttons (Legacy + XDS)
-                    try {
-                        var rootCol = document.querySelector('[data-testid="primaryColumn"], main') || document;
-                        var buttons = rootCol.querySelectorAll('button, [role="button"]');
-                        for (var b = 0; b < buttons.length; b++) {
-                            var bt = (buttons[b].innerText || '').trim().toLowerCase();
-                            if (bt === 'show replies' || bt === 'show more replies' || bt === 'show additional replies' ||
-                                bt === 'показать ответы' || bt === 'показать больше ответов' || bt === 'show') {
-                                buttons[b].click();
-                            }
-                        }
-                    } catch (e) {}
+                    // Expand any "Show probable spam" / "Show additional replies" / "Показать вероятный спам" prompts
+                    if (window.__ptichkaExpandHiddenReplies) window.__ptichkaExpandHiddenReplies();
 
                     var articles = document.querySelectorAll('article');
                     var statusLinks = document.querySelectorAll('a[href*="/status/"]');
@@ -2871,19 +2986,21 @@ object XWebScripts {
                     var docH = Math.max(
                         document.body ? document.body.scrollHeight : 0,
                         document.documentElement ? document.documentElement.scrollHeight : 0,
-                        3200
+                        3600
                     );
                     if (itemCount >= 1 || step >= 3) {
-                        var targetY = Math.min(step * 620, Math.min(docH, 6200));
+                        var targetY = Math.min(step * 780, Math.min(docH, 7800));
                         window.scrollTo(0, targetY);
+                        if (window.__ptichkaExpandHiddenReplies) window.__ptichkaExpandHiddenReplies();
                         if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
-                        if (articles.length >= 6 || step >= 14) {
+                        if (articles.length >= 6 || step >= 12) {
                             clearInterval(window.__ptichkaReplyScrollTimer);
                             setTimeout(function() {
+                                if (window.__ptichkaExpandHiddenReplies) window.__ptichkaExpandHiddenReplies();
                                 if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
-                            }, 800);
+                            }, 900);
                         }
-                    } else if (step >= 22) {
+                    } else if (step >= 20) {
                         clearInterval(window.__ptichkaReplyScrollTimer);
                     }
                 }, 550);
@@ -2904,19 +3021,8 @@ object XWebScripts {
                         clearInterval(window.__ptichkaMoreRepliesTimer);
                         return;
                     }
-                    // Click any "Show more replies" / "Show replies" / "Show probable spam" buttons
-                    try {
-                        var rootCol = document.querySelector('[data-testid="primaryColumn"], main') || document;
-                        var buttons = rootCol.querySelectorAll('button, [role="button"]');
-                        for (var b = 0; b < buttons.length; b++) {
-                            var bt = (buttons[b].innerText || '').trim().toLowerCase();
-                            if (bt === 'show replies' || bt === 'show more replies' || bt === 'show additional replies' ||
-                                bt === 'show probable spam' || bt === 'show more' ||
-                                bt === 'показать ответы' || bt === 'показать больше ответов' || bt === 'показать ещё') {
-                                buttons[b].click();
-                            }
-                        }
-                    } catch (e) {}
+                    // Expand any "Show more replies" / "Show probable spam" / "Показать вероятный спам" prompts
+                    if (window.__ptichkaExpandHiddenReplies) window.__ptichkaExpandHiddenReplies();
 
                     // Advance incrementally DOWNWARD from current scrollY (never jump back up!)
                     window.scrollBy(0, 1050);
@@ -2924,8 +3030,9 @@ object XWebScripts {
                     if (step >= 4) {
                         clearInterval(window.__ptichkaMoreRepliesTimer);
                         setTimeout(function() {
+                            if (window.__ptichkaExpandHiddenReplies) window.__ptichkaExpandHiddenReplies();
                             if (window.__ptichkaScrapeNow) window.__ptichkaScrapeNow();
-                        }, 650);
+                        }, 700);
                     }
                 }, 420);
             } catch (e) {}

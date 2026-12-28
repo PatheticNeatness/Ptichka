@@ -1485,11 +1485,16 @@ class XWebBackend(private val appContext: Context) {
 
         @JavascriptInterface
         fun onDomTweets(detectedTab: String, jsonArrayString: String) {
+            onDomTweets(detectedTab, jsonArrayString, "")
+        }
+
+        @JavascriptInterface
+        fun onDomTweets(detectedTab: String, jsonArrayString: String, pageUrl: String) {
             domScrapeHits.incrementAndGet()
             scope.launch {
                 val parsed = XGraphQlParser.parseDomFallbackTweets(jsonArrayString)
                 if (parsed.isEmpty()) return@launch
-                val url = _status.value.currentUrl
+                val url = pageUrl.ifBlank { _status.value.currentUrl }
                 val detailId = activeDetailTweetId
                 // STRICT: Only route DOM scrapes to TweetDetail when WebView is actually on that exact /status/<id> URL
                 // (never leak Home feed posts into _detailTweets before navigation completes!)

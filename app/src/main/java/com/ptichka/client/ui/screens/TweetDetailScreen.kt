@@ -403,7 +403,11 @@ fun TweetDetailScreen(
                             .padding(vertical = 20.dp)
                     ) {
                         Text(
-                            text = "No replies loaded yet",
+                            text = if (focalTweet.replyCount > 0) {
+                                "No visible replies loaded yet (some replies on X may be hidden, from protected accounts, or deleted)"
+                            } else {
+                                "No replies loaded yet"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
