@@ -104,6 +104,21 @@ private fun PtichkaRoot(
     val isAuthenticatedOrDemo = state.backendStatus.isSignedIn || state.backendStatus.isDemoMode
     val isViewingExternalProfile = state.viewedProfile != null && state.selectedAppTab != AppTab.MY_PAGE
     val showWebViewFullScreen = state.isInSignInWebView || state.isInternalWebViewOpen
+    val openCurrentPageInXWeb: () -> Unit = {
+        val targetUrl = viewModel.currentContextXUrl()
+        if (state.appSettings.openXWebInExternalBrowser) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                viewModel.showMessage("Could not open external browser")
+            }
+        } else {
+            viewModel.openInternalWebView(targetUrl)
+        }
+    }
 
     BackHandler(
         enabled = state.mediaViewer != null ||
@@ -229,7 +244,9 @@ private fun PtichkaRoot(
                         statusMessage = state.backendStatus.lastSyncMessage,
                         chromeVisible = chromeVisible,
                         autoHideBars = state.appSettings.autoHideBarsOnScroll,
+                        useExternalBrowser = state.appSettings.openXWebInExternalBrowser,
                         onChromeVisibilityChanged = { chromeVisible = it },
+                        onOpenXWeb = openCurrentPageInXWeb,
                         ownHandle = ownHandle,
                         onBack = viewModel::closeTweetDetail,
                         onLoadMoreReplies = viewModel::loadMoreReplies,
@@ -403,18 +420,24 @@ private fun PtichkaRoot(
             ) {
                 ExpressiveFloatingNavBar(
                     selectedTab = state.selectedAppTab,
+                    useExternalBrowser = state.appSettings.openXWebInExternalBrowser,
                     onSelectTab = viewModel::selectAppTab,
-                    onComposeClick = { viewModel.openComposer(ComposerRequest.NewPost) }
+                    onComposeClick = { viewModel.openComposer(ComposerRequest.NewPost) },
+                    onOpenXWebClick = openCurrentPageInXWeb
                 )
             }
 
-            // 3b. Floating "Open X Web" Button at bottom-right (auto-hides with scrolling)
-            val showOpenXWebFab = isAuthenticatedOrDemo &&
+            // 3b. Standalone Floating "Open X Web" Button on external profile screens
+            // (On main tabs it sits on the same row as the bottom floating bar + New Tweet;
+            // on TweetDetail it sits on the same row as the Reply & Quote pill.)
+            val showStandaloneOpenXWebFab = isAuthenticatedOrDemo &&
                 !showWebViewFullScreen &&
+                isViewingExternalProfile &&
+                state.selectedDetailTweet == null &&
                 state.mediaViewer == null &&
                 state.composerRequest == null
             AnimatedVisibility(
-                visible = showOpenXWebFab && chromeVisible,
+                visible = showStandaloneOpenXWebFab && chromeVisible,
                 enter = slideInVertically(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -430,38 +453,21 @@ private fun PtichkaRoot(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(
-                        end = 16.dp,
-                        bottom = if (showFloatingBar) 86.dp else 14.dp
-                    )
+                    .padding(end = 16.dp, bottom = 14.dp)
                     .zIndex(12f)
             ) {
                 val useExternal = state.appSettings.openXWebInExternalBrowser
                 FloatingActionButton(
-                    onClick = {
-                        val targetUrl = viewModel.currentContextXUrl()
-                        if (useExternal) {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            }.onFailure {
-                                viewModel.showMessage("Could not open external browser")
-                            }
-                        } else {
-                            viewModel.openInternalWebView(targetUrl)
-                        }
-                    },
+                    onClick = openCurrentPageInXWeb,
                     shape = RoundedCornerShape(20.dp),
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
-                    modifier = Modifier.size(52.dp)
+                    modifier = Modifier.size(56.dp)
                 ) {
                     Icon(
                         imageVector = if (useExternal) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Public,
-                        contentDescription = "Open current page in X Web"
+                        contentDescription = "Open profile in X Web"
                     )
                 }
             }

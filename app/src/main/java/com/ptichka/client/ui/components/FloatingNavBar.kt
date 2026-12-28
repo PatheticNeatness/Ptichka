@@ -5,11 +5,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
@@ -29,8 +33,10 @@ import com.ptichka.client.model.AppTab
 @Composable
 fun ExpressiveFloatingNavBar(
     selectedTab: AppTab,
+    useExternalBrowser: Boolean,
     onSelectTab: (AppTab) -> Unit,
     onComposeClick: () -> Unit,
+    onOpenXWebClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -38,7 +44,7 @@ fun ExpressiveFloatingNavBar(
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .navigationBarsPadding()
-            .padding(bottom = 14.dp, start = 16.dp, end = 16.dp)
+            .padding(bottom = 14.dp, start = 12.dp, end = 12.dp)
     ) {
         HorizontalFloatingToolbar(
             expanded = true,
@@ -65,17 +71,33 @@ fun ExpressiveFloatingNavBar(
             }
         )
 
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
 
         FloatingActionButton(
             onClick = onComposeClick,
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-            shape = MaterialTheme.shapes.large
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.size(56.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Edit,
                 contentDescription = "New post"
+            )
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        FloatingActionButton(
+            onClick = onOpenXWebClick,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.size(56.dp)
+        ) {
+            Icon(
+                imageVector = if (useExternalBrowser) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Public,
+                contentDescription = "Open current page in X Web"
             )
         }
     }

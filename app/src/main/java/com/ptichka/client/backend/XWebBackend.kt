@@ -96,6 +96,12 @@ class XWebBackend(private val appContext: Context) {
     @Volatile
     private var detailNetworkRepliesReceived: Boolean = false
 
+    @Volatile
+    private var homeStartupKickDone: Boolean = false
+
+    @Volatile
+    private var isHomeStartupKickInProgress: Boolean = false
+
     private val nativeInterceptHits = AtomicInteger(0)
     private val jsGqlHits = AtomicInteger(0)
     private val domScrapeHits = AtomicInteger(0)
@@ -308,6 +314,9 @@ class XWebBackend(private val appContext: Context) {
                         if (_currentUserProfile.value == null) {
                             mainHandler.postDelayed({ fetchCurrentUserProfile() }, 1600L)
                         }
+                        if (url.contains("x.com/home") && activeFeedTab == FeedTab.FOR_YOU && !homeStartupKickDone) {
+                            scheduleHomeForYouStartupKick(view)
+                        }
                     }
                 }
 
@@ -333,6 +342,43 @@ class XWebBackend(private val appContext: Context) {
         webView = wv
         checkAuthCookies(null)
         return wv
+    }
+
+    private fun scheduleHomeForYouStartupKick(view: WebView, attempt: Int = 0) {
+        // On X's 2026 TanStack Start SSR /home load, For You is sometimes SSR-hydrated without firing a
+        // client-side POST HomeTimeline until tabs switch. If For You is still empty after /home loads,
+        // automatically toggle Following -> For You once so Relay fires HomeTimeline without user intervention.
+        val delayMs = if (attempt == 0) 2800L else 3000L
+        mainHandler.postDelayed({
+            if (homeStartupKickDone ||
+                activeFeedTab != FeedTab.FOR_YOU ||
+                activeDetailTweetId != null ||
+                activeProfileHandle != null ||
+                _forYouTweets.value.isNotEmpty()
+            ) return@postDelayed
+
+            view.evaluateJavascript(XWebScripts.switchHomeTabScript(1, FeedTab.FOLLOWING.label)) { res ->
+                if (res == "true") {
+                    homeStartupKickDone = true
+                    isHomeStartupKickInProgress = true
+                    mainHandler.postDelayed({
+                        if (activeFeedTab == FeedTab.FOR_YOU) {
+                            view.evaluateJavascript(XWebScripts.switchHomeTabScript(0, FeedTab.FOR_YOU.label)) {
+                                scheduleDomScrapes(view)
+                            }
+                        }
+                        mainHandler.postDelayed({
+                            isHomeStartupKickInProgress = false
+                            if (_forYouTweets.value.isNotEmpty()) {
+                                _status.update { it.copy(isLoading = false) }
+                            }
+                        }, 1800L)
+                    }, 900L)
+                } else if (attempt < 2) {
+                    scheduleHomeForYouStartupKick(view, attempt + 1)
+                }
+            }
+        }, delayMs)
     }
 
     private fun scheduleDomScrapes(view: WebView) {
@@ -684,18 +730,43 @@ class XWebBackend(private val appContext: Context) {
         if (!host.endsWith("x.com") && !host.endsWith("twitter.com")) return null
 
         val opName = graphQlOpRegex.find(url)?.groupValues?.getOrNull(1)
-            ?: if (url.contains("/2/timeline/conversation/")) "TweetDetail" else return null
+            ?: when {
+                url.contains("/2/timeline/conversation/") -> "TweetDetail"
+                url.contains("/_serverFn") -> "ServerFn"
+                url.contains("/graphql") -> "RelayGQL"
+                else -> return null
+            }
+        val opLower = opName.lowercase()
+        val isNoisy = opLower.contains("grok") ||
+            opLower.contains("badge") ||
+            opLower.contains("education") ||
+            opLower.contains("sidebar") ||
+            opLower.contains("impression") ||
+            opLower.contains("viewer")
         val isTrackedOp = interceptableGetOps.any { it.equals(opName, ignoreCase = true) } ||
-            opName.contains("TweetDetail", ignoreCase = true) ||
-            opName.contains("HomeTimeline", ignoreCase = true) ||
-            opName.contains("HomeLatest", ignoreCase = true) ||
-            opName.contains("Conversation", ignoreCase = true)
+            opLower.contains("tweetdetail") ||
+            opLower.contains("postdetail") ||
+            opLower.contains("statusdetail") ||
+            opLower.contains("hometimeline") ||
+            opLower.contains("homelatest") ||
+            opLower.contains("conversation") ||
+            opLower.contains("reply") ||
+            opLower.contains("replies") ||
+            opLower.contains("serverfn") ||
+            opLower.contains("relaygql") ||
+            (activeDetailTweetId != null && !isNoisy)
         if (isTrackedOp) {
             nativeInterceptHits.incrementAndGet()
-            val isDetailOp = opName.contains("TweetDetail", ignoreCase = true) ||
-                opName.contains("Conversation", ignoreCase = true)
-            if (isDetailOp || !lastNetTrace.startsWith("TweetDetail")) {
-                lastNetTrace = "${opName.take(11)}:${request.method}"
+            val isDetailOp = opLower.contains("tweetdetail") ||
+                opLower.contains("postdetail") ||
+                opLower.contains("statusdetail") ||
+                opLower.contains("conversation") ||
+                opLower.contains("reply") ||
+                opLower.contains("serverfn") ||
+                opLower.contains("relaygql") ||
+                (activeDetailTweetId != null && !isNoisy)
+            if (isDetailOp || lastNetTrace.isBlank()) {
+                lastNetTrace = "${opName.take(12)}:${request.method}"
             }
         }
         return null
@@ -789,15 +860,17 @@ class XWebBackend(private val appContext: Context) {
                     _followingTweets.update { existing ->
                         if (shouldReset) parsed else mergeTweets(existing, parsed)
                     }
-                    _status.update {
-                        it.copy(
-                            isLoading = false,
-                            lastSyncMessage = "Synced ${_followingTweets.value.size} Following posts"
-                        )
+                    if (!isHomeStartupKickInProgress) {
+                        _status.update {
+                            it.copy(
+                                isLoading = false,
+                                lastSyncMessage = "Synced ${_followingTweets.value.size} Following posts"
+                            )
+                        }
                     }
                 }
 
-                lower.contains("hometimeline") || lower == "resttimeline" -> {
+                lower.contains("hometimeline") || lower == "resttimeline" || lower == "relaygraphql" || lower == "serverfn" -> {
                     hasGraphQlForYou = true
                     _forYouTweets.update { existing ->
                         if (shouldReset) parsed else mergeTweets(existing, parsed)
@@ -997,6 +1070,8 @@ class XWebBackend(private val appContext: Context) {
             activeProfileHandle = null
             hasGraphQlForYou = false
             hasGraphQlFollowing = false
+            homeStartupKickDone = false
+            isHomeStartupKickInProgress = false
             isPaginatingHome = false
             timelineCursors.clear()
             capturedReqMeta.clear()
@@ -1022,6 +1097,8 @@ class XWebBackend(private val appContext: Context) {
             activeProfileHandle = null
             hasGraphQlForYou = false
             hasGraphQlFollowing = false
+            homeStartupKickDone = false
+            isHomeStartupKickInProgress = false
             isPaginatingHome = false
             timelineCursors.clear()
             capturedReqMeta.clear()
@@ -1216,13 +1293,22 @@ class XWebBackend(private val appContext: Context) {
         @JavascriptInterface
         fun onDetailTrace(trace: String) {
             if (trace.isNotBlank()) {
-                val isHighPriority = trace.contains("TweetDetail", ignoreCase = true) ||
-                    trace.contains(":thr") ||
-                    trace.contains(":HTTP")
+                val lower = trace.lowercase()
+                val isNoisy = lower.contains("grok") || lower.contains("education") || lower.contains("badge")
+                if (isNoisy && lastDetailTrace.isNotBlank()) return
+                val isHighPriority = lower.contains("tweetdetail") ||
+                    lower.contains("postdetail") ||
+                    lower.contains("conversation") ||
+                    lower.contains("serverfn") ||
+                    lower.contains("relay") ||
+                    lower.contains(":thr") ||
+                    lower.contains(":tw") ||
+                    lower.contains(":http")
                 val existingHighPriority = lastDetailTrace.contains("TweetDetail", ignoreCase = true) ||
-                    lastDetailTrace.contains(":thr")
+                    lastDetailTrace.contains(":thr") ||
+                    lastDetailTrace.contains(":tw")
                 if (isHighPriority || !existingHighPriority) {
-                    lastDetailTrace = trace.take(40)
+                    lastDetailTrace = trace.take(44)
                 }
             }
         }
@@ -1230,7 +1316,7 @@ class XWebBackend(private val appContext: Context) {
         @JavascriptInterface
         fun onDomDebug(info: String) {
             if (info.isNotBlank()) {
-                lastDomDebug = info.take(30)
+                lastDomDebug = info.take(48)
             }
         }
 

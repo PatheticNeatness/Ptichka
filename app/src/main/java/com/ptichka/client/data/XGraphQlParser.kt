@@ -273,7 +273,7 @@ object XGraphQlParser {
                 }
                 val tn = element.str("__typename")
                 if ((tn == "Tweet" || tn == "TweetWithVisibilityResults") &&
-                    (element.containsKey("rest_id") || element.containsKey("tweet"))
+                    (element.containsKey("rest_id") || element.containsKey("restId") || element.containsKey("tweet"))
                 ) {
                     parseTweetResult(element, nowMs)?.let { tweet ->
                         if (!out.containsKey(tweet.id)) {
@@ -316,7 +316,12 @@ object XGraphQlParser {
         if (typeName == "TweetWithVisibilityResults") {
             return result["tweet"] as? JsonObject
         }
-        return if (result.containsKey("legacy") || result.containsKey("rest_id")) {
+        return if (result.containsKey("legacy") ||
+            result.containsKey("rest_id") ||
+            result.containsKey("restId") ||
+            result.containsKey("full_text") ||
+            result.containsKey("fullText")
+        ) {
             result
         } else {
             result["tweet"] as? JsonObject
@@ -342,17 +347,29 @@ object XGraphQlParser {
             }
         }
 
-        val id = tweetObj.str("rest_id") ?: legacy.str("id_str") ?: tweetObj.str("id_str") ?: return null
+        val id = tweetObj.str("rest_id")
+            ?: tweetObj.str("restId")
+            ?: legacy.str("id_str")
+            ?: legacy.str("idStr")
+            ?: tweetObj.str("id_str")
+            ?: tweetObj.str("id")?.takeIf { it.all(Char::isDigit) && it.length >= 5 }
+            ?: return null
         val author = extractAuthor(tweetObj)
 
         val noteText = tweetObj.obj("note_tweet")
             ?.obj("note_tweet_results")
             ?.obj("result")
             ?.str("text")
+            ?: tweetObj.obj("noteTweet")
+                ?.obj("noteTweetResults")
+                ?.obj("result")
+                ?.str("text")
 
         val rawFullText = noteText
             ?: legacy.str("full_text")
+            ?: legacy.str("fullText")
             ?: tweetObj.str("full_text")
+            ?: tweetObj.str("fullText")
             ?: tweetObj.str("text")
             ?: ""
         val nativeMedia = extractMedia(legacy) + extractArticleCoverMedia(tweetObj, id)
@@ -379,10 +396,14 @@ object XGraphQlParser {
             return null
         }
 
-        val createdAt = legacy.str("created_at") ?: tweetObj.str("created_at").orEmpty()
+        val createdAt = legacy.str("created_at")
+            ?: legacy.str("createdAt")
+            ?: tweetObj.str("created_at")
+            ?: tweetObj.str("createdAt").orEmpty()
         val viewsCount = tweetObj.obj("views")?.str("count")?.toLongOrNull()
             ?: tweetObj.obj("views")?.long("count")
             ?: tweetObj.long("views_count")
+            ?: tweetObj.long("viewCount")
 
         return Tweet(
             id = id,
@@ -391,19 +412,28 @@ object XGraphQlParser {
             createdAt = createdAt,
             relativeTime = formatRelativeTime(createdAt, nowMs),
             lang = legacy.str("lang") ?: tweetObj.str("lang").orEmpty(),
-            likeCount = extractMetric(tweetObj, legacy, "favorite_count", "favorites_count", "like_count"),
-            retweetCount = extractMetric(tweetObj, legacy, "retweet_count", "retweets_count", "repost_count"),
-            replyCount = extractMetric(tweetObj, legacy, "reply_count", "replies_count"),
-            quoteCount = extractMetric(tweetObj, legacy, "quote_count", "quotes_count"),
+            likeCount = extractMetric(tweetObj, legacy, "favorite_count", "favoriteCount", "favorites_count", "like_count", "likeCount"),
+            retweetCount = extractMetric(tweetObj, legacy, "retweet_count", "retweetCount", "retweets_count", "repost_count", "repostCount"),
+            replyCount = extractMetric(tweetObj, legacy, "reply_count", "replyCount", "replies_count"),
+            quoteCount = extractMetric(tweetObj, legacy, "quote_count", "quoteCount", "quotes_count"),
             viewCount = viewsCount,
             isLiked = legacy.bool("favorited") == true || tweetObj.bool("favorited") == true,
             isRetweeted = legacy.bool("retweeted") == true || tweetObj.bool("retweeted") == true,
             isBookmarked = legacy.bool("bookmarked") == true || tweetObj.bool("bookmarked") == true,
             media = media,
             quotedTweet = quotedTweet,
-            replyingTo = legacy.str("in_reply_to_screen_name") ?: tweetObj.str("in_reply_to_screen_name"),
-            inReplyToTweetId = legacy.str("in_reply_to_status_id_str") ?: tweetObj.str("in_reply_to_status_id_str"),
-            conversationId = legacy.str("conversation_id_str") ?: tweetObj.str("conversation_id_str"),
+            replyingTo = legacy.str("in_reply_to_screen_name")
+                ?: legacy.str("inReplyToScreenName")
+                ?: tweetObj.str("in_reply_to_screen_name")
+                ?: tweetObj.str("inReplyToScreenName"),
+            inReplyToTweetId = legacy.str("in_reply_to_status_id_str")
+                ?: legacy.str("inReplyToStatusIdStr")
+                ?: tweetObj.str("in_reply_to_status_id_str")
+                ?: tweetObj.str("inReplyToStatusIdStr"),
+            conversationId = legacy.str("conversation_id_str")
+                ?: legacy.str("conversationIdStr")
+                ?: tweetObj.str("conversation_id_str")
+                ?: tweetObj.str("conversationIdStr"),
             permalink = "https://x.com/${author.handle}/status/$id"
         )
     }
@@ -580,25 +610,41 @@ object XGraphQlParser {
         val userResult = tweetObj.obj("core")
             ?.obj("user_results")
             ?.obj("result")
+            ?: tweetObj.obj("core")
+                ?.obj("userResults")
+                ?.obj("result")
+            ?: tweetObj.obj("author")
+            ?: tweetObj.obj("user")
         val userLegacy = userResult?.obj("legacy")
         val userCore = userResult?.obj("core")
 
         val name = userCore?.str("name")
             ?: userLegacy?.str("name")
+            ?: userResult?.str("name")
             ?: "X User"
         val handle = userCore?.str("screen_name")
+            ?: userCore?.str("screenName")
             ?: userLegacy?.str("screen_name")
+            ?: userLegacy?.str("screenName")
+            ?: userResult?.str("screen_name")
+            ?: userResult?.str("screenName")
+            ?: userResult?.str("username")
             ?: "unknown"
         val rawAvatar = userResult?.obj("avatar")?.str("image_url")
+            ?: userResult?.obj("avatar")?.str("imageUrl")
             ?: userLegacy?.str("profile_image_url_https")
+            ?: userLegacy?.str("profileImageUrlHttps")
+            ?: userResult?.str("profile_image_url_https")
+            ?: userResult?.str("avatarUrl")
             ?: ""
         val highResAvatar = rawAvatar.replace("_normal.", "_400x400.")
         val isBlueVerified = userResult?.bool("is_blue_verified") == true ||
+            userResult?.bool("isBlueVerified") == true ||
             userLegacy?.bool("verified") == true
-        val verifiedType = userLegacy?.str("verified_type")
+        val verifiedType = userLegacy?.str("verified_type") ?: userResult?.str("verifiedType")
 
         return TweetAuthor(
-            id = userResult?.str("rest_id").orEmpty(),
+            id = userResult?.str("rest_id") ?: userResult?.str("restId").orEmpty(),
             name = name,
             handle = handle,
             avatarUrl = highResAvatar,

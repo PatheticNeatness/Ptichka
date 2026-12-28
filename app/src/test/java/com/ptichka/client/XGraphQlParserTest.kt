@@ -861,4 +861,50 @@ class XGraphQlParserTest {
         assertEquals(1, t.quoteCount)
         assertEquals("2137431855029010824", t.inReplyToTweetId)
     }
+
+    @Test
+    fun parsesRelayCamelCaseTweetWithoutLegacyBlock() {
+        val relayJson = """
+            {
+              "data": {
+                "post": {
+                  "tweetResult": {
+                    "result": {
+                      "__typename": "Tweet",
+                      "restId": "8880002",
+                      "fullText": "Relay camelCase reply from 2026 x-web!",
+                      "inReplyToStatusIdStr": "2137455936000000001",
+                      "conversationIdStr": "2137455936000000001",
+                      "favoriteCount": 19,
+                      "replyCount": 4,
+                      "retweetCount": 2,
+                      "quoteCount": 1,
+                      "author": {
+                        "restId": "9001",
+                        "name": "Relay Author",
+                        "screenName": "relay_dev",
+                        "isBlueVerified": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = XGraphQlParser.parseTweetsFromGraphQl(relayJson, primaryEntryOnlyForModules = false)
+        assertEquals(1, parsed.size)
+        val t = parsed.first()
+        assertEquals("8880002", t.id)
+        assertEquals("relay_dev", t.author.handle)
+        assertEquals("Relay Author", t.author.name)
+        assertTrue(t.author.isVerified)
+        assertEquals("Relay camelCase reply from 2026 x-web!", t.text)
+        assertEquals(19, t.likeCount)
+        assertEquals(4, t.replyCount)
+        assertEquals(2, t.retweetCount)
+        assertEquals(1, t.quoteCount)
+        assertEquals("2137455936000000001", t.inReplyToTweetId)
+        assertEquals("2137455936000000001", t.conversationId)
+    }
 }
