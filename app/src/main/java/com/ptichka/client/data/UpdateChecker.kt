@@ -49,6 +49,10 @@ sealed interface UpdateCheckState {
             get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else null
     }
 
+    data class Installing(
+        val release: AppReleaseInfo
+    ) : UpdateCheckState
+
     data class ReadyToInstall(
         val release: AppReleaseInfo,
         val apkPath: String,

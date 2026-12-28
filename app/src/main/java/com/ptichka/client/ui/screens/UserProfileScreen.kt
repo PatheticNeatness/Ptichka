@@ -2,6 +2,7 @@ package com.ptichka.client.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -40,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
@@ -50,7 +54,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.ptichka.client.model.MediaItem
+import com.ptichka.client.model.ProfileSection
+import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
@@ -71,29 +76,32 @@ import com.ptichka.client.ui.components.TweetCard
 import com.ptichka.client.ui.components.formatCompactCount
 import com.ptichka.client.ui.components.formatTweetText
 
-private enum class ProfileFeedFilter(val label: String) {
-    POSTS("Posts"),
-    MEDIA("Media")
-}
-
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun UserProfileScreen(
-    profile: UserProfile,
+    profile: UserProfile?,
     tweets: List<Tweet>,
+    selectedSection: ProfileSection,
     translations: Map<String, TweetTranslation>,
     targetLanguageCode: String,
     isLoading: Boolean,
     isOwnProfile: Boolean,
+    showBackButton: Boolean = true,
+    ownHandle: String = "",
     onBack: () -> Unit,
+    onSelectSection: (ProfileSection) -> Unit,
+    onSetManualHandle: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onToggleFollow: () -> Unit,
     onLoadMore: () -> Unit,
     onTweetClick: (Tweet) -> Unit,
     onAuthorClick: (TweetAuthor) -> Unit,
+    onQuotedTweetClick: (QuotedTweet) -> Unit = {},
     onLikeClick: (Tweet) -> Unit,
     onRepostClick: (Tweet) -> Unit,
     onQuoteClick: (Tweet) -> Unit,
     onReplyClick: (Tweet) -> Unit,
+    onDeleteTweet: (Tweet) -> Unit = {},
     onTranslateClick: (Tweet) -> Unit,
     onToggleTranslationOriginal: (String) -> Unit,
     onMediaClick: (Tweet, List<MediaItem>, Int) -> Unit,
@@ -101,8 +109,74 @@ fun UserProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var selectedFilter by rememberSaveable(profile.handle) { mutableStateOf(ProfileFeedFilter.POSTS) }
-    val filteredTweets = if (selectedFilter == ProfileFeedFilter.MEDIA) {
+
+    if (profile == null) {
+        // Fallback if My Page was tapped before X returned the user's @handle
+        var handleInput by rememberSaveable { mutableStateOf("") }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .padding(24.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    if (isLoading) {
+                        ContainedLoadingIndicator()
+                        Spacer(Modifier.height(16.dp))
+                    }
+                    Text(
+                        text = "My Page",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Enter your X @username once if X didn't expose it automatically, or open Settings to sync your account.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedTextField(
+                        value = handleInput,
+                        onValueChange = { handleInput = it },
+                        label = { Text("Your X @username") },
+                        placeholder = { Text("e.g. elonmusk") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { onSetManualHandle(handleInput) },
+                        enabled = handleInput.trim().removePrefix("@").isNotBlank(),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Load My Page")
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val sections = if (isOwnProfile) {
+        listOf(ProfileSection.POSTS, ProfileSection.REPLIES, ProfileSection.LIKES, ProfileSection.MEDIA)
+    } else {
+        listOf(ProfileSection.POSTS, ProfileSection.REPLIES, ProfileSection.MEDIA)
+    }
+
+    val displayedTweets = if (selectedSection == ProfileSection.MEDIA) {
         tweets.filter { it.media.isNotEmpty() }
     } else {
         tweets
@@ -114,7 +188,7 @@ fun UserProfileScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 36.dp),
+            contentPadding = PaddingValues(bottom = if (showBackButton) 36.dp else 116.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxSize()
@@ -122,7 +196,7 @@ fun UserProfileScreen(
         ) {
             item(key = "profile_header_${profile.handle}") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Banner + Back Button
+                    // Banner + Back / Share / Settings buttons
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -158,18 +232,34 @@ fun UserProfileScreen(
                                 )
                         )
 
-                        IconButton(
-                            onClick = onBack,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = Color.Black.copy(alpha = 0.45f),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .statusBarsPadding()
-                                .padding(12.dp)
-                                .align(Alignment.TopStart)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        if (showBackButton) {
+                            IconButton(
+                                onClick = onBack,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Black.copy(alpha = 0.45f),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .statusBarsPadding()
+                                    .padding(12.dp)
+                                    .align(Alignment.TopStart)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onOpenSettings,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Black.copy(alpha = 0.45f),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .statusBarsPadding()
+                                    .padding(12.dp)
+                                    .align(Alignment.TopStart)
+                            ) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                            }
                         }
 
                         Row(
@@ -206,7 +296,7 @@ fun UserProfileScreen(
                         }
                     }
 
-                    // Avatar + Follow Button row overlapping banner
+                    // Avatar + Follow/Refresh button row overlapping banner
                     Row(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -230,7 +320,17 @@ fun UserProfileScreen(
                             }
                         }
 
-                        if (!isOwnProfile) {
+                        if (isOwnProfile) {
+                            FilledTonalButton(
+                                onClick = { onSelectSection(selectedSection) },
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Refresh")
+                            }
+                        } else {
                             if (profile.isFollowing) {
                                 FilledTonalButton(
                                     onClick = onToggleFollow,
@@ -360,15 +460,16 @@ fun UserProfileScreen(
 
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                         ) {
-                            ProfileFeedFilter.entries.forEach { tab ->
+                            sections.forEach { sec ->
                                 ToggleButton(
-                                    checked = selectedFilter == tab,
-                                    onCheckedChange = { if (it) selectedFilter = tab },
-                                    modifier = Modifier.weight(1f)
+                                    checked = selectedSection == sec,
+                                    onCheckedChange = { if (it) onSelectSection(sec) }
                                 ) {
-                                    Text(tab.label, style = MaterialTheme.typography.labelLarge)
+                                    Text(sec.label, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -376,7 +477,7 @@ fun UserProfileScreen(
                 }
             }
 
-            if (isLoading && filteredTweets.isEmpty()) {
+            if (isLoading && displayedTweets.isEmpty()) {
                 item(key = "profile_loading") {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -387,7 +488,7 @@ fun UserProfileScreen(
                         ContainedLoadingIndicator()
                     }
                 }
-            } else if (filteredTweets.isEmpty()) {
+            } else if (displayedTweets.isEmpty()) {
                 item(key = "profile_empty") {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -396,24 +497,25 @@ fun UserProfileScreen(
                             .padding(vertical = 32.dp, horizontal = 24.dp)
                     ) {
                         Text(
-                            text = if (selectedFilter == ProfileFeedFilter.MEDIA) {
-                                "No media posts loaded for @${profile.handle} yet"
-                            } else {
-                                "No posts loaded for @${profile.handle} yet"
-                            },
+                            text = "No ${selectedSection.label.lowercase()} loaded for @${profile.handle} yet",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             } else {
-                items(items = filteredTweets, key = { it.id }) { tweet ->
+                items(items = displayedTweets, key = { "${selectedSection.key}_${it.id}" }) { tweet ->
+                    val isMine = (isOwnProfile && selectedSection != ProfileSection.LIKES && tweet.repostedBy == null) ||
+                        (ownHandle.isNotBlank() && tweet.author.handle.equals(ownHandle, ignoreCase = true))
                     TweetCard(
                         tweet = tweet,
                         translation = translations[tweet.id],
                         targetLanguageCode = targetLanguageCode,
+                        canDelete = isMine,
+                        onDeleteClick = { onDeleteTweet(tweet) },
                         onCardClick = { onTweetClick(tweet) },
                         onAuthorClick = onAuthorClick,
+                        onQuotedTweetClick = onQuotedTweetClick,
                         onLikeClick = { onLikeClick(tweet) },
                         onRepostClick = { onRepostClick(tweet) },
                         onQuoteClick = { onQuoteClick(tweet) },
@@ -442,7 +544,7 @@ fun UserProfileScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Load more posts")
+                                Text("Load more")
                             }
                         }
                     }

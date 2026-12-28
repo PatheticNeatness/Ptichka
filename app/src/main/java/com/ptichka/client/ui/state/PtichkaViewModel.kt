@@ -9,10 +9,12 @@ import com.ptichka.client.backend.XWebBackend
 import com.ptichka.client.data.AppReleaseInfo
 import com.ptichka.client.data.DemoFeedData
 import com.ptichka.client.data.InstallLaunchResult
+import com.ptichka.client.data.SessionInstallEvent
 import com.ptichka.client.data.ThemePreferences
 import com.ptichka.client.data.TweetTranslator
 import com.ptichka.client.data.UpdateCheckState
 import com.ptichka.client.data.UpdateChecker
+import com.ptichka.client.data.UpdateInstallReceiver
 import com.ptichka.client.data.UpdateInstaller
 import com.ptichka.client.model.AppSettings
 import com.ptichka.client.model.AppTab
@@ -23,6 +25,7 @@ import com.ptichka.client.model.CurrentUserProfile
 import com.ptichka.client.model.FeedTab
 import com.ptichka.client.model.MediaItem
 import com.ptichka.client.model.MediaViewerPayload
+import com.ptichka.client.model.ProfileSection
 import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.ThemeMode
 import com.ptichka.client.model.ThemeSettings
@@ -58,7 +61,9 @@ data class PtichkaUiState(
     val selectedDetailTweet: Tweet? = null,
     val detailReplies: List<Tweet> = emptyList(),
     val viewedProfile: UserProfile? = null,
+    val selectedProfileSection: ProfileSection = ProfileSection.POSTS,
     val profileTweets: List<Tweet> = emptyList(),
+    val manualHandle: String = "",
     val translations: Map<String, TweetTranslation> = emptyMap(),
     val composerRequest: ComposerRequest? = null,
     val mediaViewer: MediaViewerPayload? = null,
@@ -76,7 +81,8 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         PtichkaUiState(
             themeSettings = themePrefs.load(),
             appSettings = themePrefs.loadAppSettings(),
-            translationSettings = themePrefs.loadTranslationSettings()
+            translationSettings = themePrefs.loadTranslationSettings(),
+            manualHandle = themePrefs.loadManualHandle()
         )
     )
     val uiState: StateFlow<PtichkaUiState> = _uiState.asStateFlow()
@@ -85,9 +91,12 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
     private val selectedFeedTabFlow = MutableStateFlow(FeedTab.FOR_YOU)
+    private val selectedProfileSectionFlow = MutableStateFlow(ProfileSection.POSTS)
     private val localLikesOverride = MutableStateFlow<Map<String, Pair<Boolean, Int>>>(emptyMap())
     private val localRetweetsOverride = MutableStateFlow<Map<String, Pair<Boolean, Int>>>(emptyMap())
     private val localDemoPosts = MutableStateFlow<List<Tweet>>(emptyList())
+    private var lastDownloadedApkPath: String? = null
+    private var lastDownloadedRelease: AppReleaseInfo? = null
 
     init {
         val initialAppSettings = _uiState.value.appSettings
@@ -141,24 +150,79 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             backend.currentUserProfile.collect { profile ->
+                val shouldAutoLoadMyPage = _uiState.value.selectedAppTab == AppTab.MY_PAGE &&
+                    _uiState.value.viewedProfile == null &&
+                    !profile?.handle.isNullOrBlank()
                 _uiState.update { it.copy(currentUserProfile = profile) }
+                if (shouldAutoLoadMyPage) {
+                    loadOwnPage(_uiState.value.selectedProfileSection)
+                }
             }
         }
 
         viewModelScope.launch {
-            combine(
+            val rawProfileTweetsFlow = combine(
                 backend.viewedProfile,
+                selectedProfileSectionFlow,
                 backend.profileTweets,
+                backend.profileReplies,
+                backend.profileLikes
+            ) { profile, section, posts, replies, likes ->
+                val list = when (section) {
+                    ProfileSection.REPLIES -> replies
+                    ProfileSection.LIKES -> likes
+                    ProfileSection.POSTS, ProfileSection.MEDIA -> posts
+                }
+                Triple(profile, section, list)
+            }
+
+            combine(
+                rawProfileTweetsFlow,
                 localLikesOverride,
                 localRetweetsOverride
-            ) { profile, tweets, likeMap, rtMap ->
-                Pair(profile, tweets.map { applyOptimistic(it, likeMap, rtMap) })
-            }.collect { (profile, mergedProfileTweets) ->
+            ) { (profile, section, tweets), likeMap, rtMap ->
+                Triple(profile, section, tweets.map { applyOptimistic(it, likeMap, rtMap) })
+            }.collect { (profile, section, mergedProfileTweets) ->
                 _uiState.update { state ->
                     if (state.backendStatus.isDemoMode) state
-                    else state.copy(viewedProfile = profile, profileTweets = mergedProfileTweets)
+                    else state.copy(
+                        viewedProfile = profile,
+                        selectedProfileSection = section,
+                        profileTweets = mergedProfileTweets
+                    )
                 }
                 maybeAutoTranslate(mergedProfileTweets)
+            }
+        }
+
+        viewModelScope.launch {
+            UpdateInstallReceiver.events.collect { event ->
+                val rel = lastDownloadedRelease
+                val apkPath = lastDownloadedApkPath
+                when (event) {
+                    SessionInstallEvent.PendingUserAction -> {
+                        if (rel != null && apkPath != null) {
+                            _uiState.update {
+                                it.copy(
+                                    updateCheckState = UpdateCheckState.ReadyToInstall(
+                                        release = rel,
+                                        apkPath = apkPath,
+                                        needsPermissionHint = false
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    SessionInstallEvent.Succeeded -> {
+                        _snackbarMessages.tryEmit("Update installed! Relaunching Ptichka…")
+                    }
+
+                    is SessionInstallEvent.Failed -> {
+                        _uiState.update { it.copy(updateCheckState = UpdateCheckState.Error(event.message)) }
+                        _snackbarMessages.tryEmit("Update install failed: ${event.message}")
+                    }
+                }
             }
         }
 
@@ -291,6 +355,16 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectAppTab(tab: AppTab) {
         backend.clearTweetDetail()
+        if (tab == AppTab.MY_PAGE) {
+            _uiState.update {
+                it.copy(
+                    selectedAppTab = tab,
+                    selectedDetailTweet = null
+                )
+            }
+            loadOwnPage(ProfileSection.POSTS)
+            return
+        }
         backend.clearViewedProfile()
         _uiState.update {
             it.copy(
@@ -300,6 +374,43 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
                 profileTweets = emptyList()
             )
         }
+    }
+
+    fun effectiveOwnHandle(): String {
+        val state = _uiState.value
+        return state.currentUserProfile?.handle?.takeIf { it.isNotBlank() }
+            ?: state.backendStatus.activeUserHandle?.takeIf { it.isNotBlank() }
+            ?: state.manualHandle.takeIf { it.isNotBlank() }
+            ?: if (state.backendStatus.isDemoMode) "ptichka_preview" else ""
+    }
+
+    fun setManualHandle(rawHandle: String) {
+        val clean = rawHandle.trim().removePrefix("@")
+        if (clean.isBlank()) return
+        themePrefs.saveManualHandle(clean)
+        _uiState.update { it.copy(manualHandle = clean) }
+        if (_uiState.value.selectedAppTab == AppTab.MY_PAGE) {
+            loadOwnPage(ProfileSection.POSTS)
+        }
+    }
+
+    private fun loadOwnPage(section: ProfileSection) {
+        selectedProfileSectionFlow.value = section
+        val handle = effectiveOwnHandle()
+        if (handle.isBlank()) {
+            backend.fetchCurrentUserProfile()
+            _uiState.update { it.copy(viewedProfile = null, profileTweets = emptyList(), selectedProfileSection = section) }
+            return
+        }
+        val cur = _uiState.value.currentUserProfile
+        val fallback = TweetAuthor(
+            id = cur?.id.orEmpty(),
+            name = cur?.name?.ifBlank { handle } ?: handle,
+            handle = handle,
+            avatarUrl = cur?.avatarUrl.orEmpty(),
+            isVerified = cur?.isVerified == true
+        )
+        openUserProfileByHandle(handle, fallback, section = section, keepAsTab = true)
     }
 
     fun selectFeedTab(tab: FeedTab) {
@@ -382,15 +493,61 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
         backend.loadMoreReplies()
     }
 
+    fun openQuotedTweet(quoted: QuotedTweet) {
+        if (quoted.id.isBlank()) {
+            openUserProfile(quoted.author)
+            return
+        }
+        val asTweet = Tweet(
+            id = quoted.id,
+            author = quoted.author,
+            text = quoted.text,
+            createdAt = quoted.createdAt,
+            relativeTime = quoted.createdAt,
+            lang = quoted.lang,
+            media = quoted.media,
+            permalink = quoted.url,
+            isDemo = _uiState.value.backendStatus.isDemoMode
+        )
+        openTweetDetail(asTweet)
+    }
+
+    fun deleteTweet(tweet: Tweet) {
+        if (_uiState.value.backendStatus.isDemoMode) {
+            localDemoPosts.update { it.filterNot { t -> t.id == tweet.id } }
+            _uiState.update { state ->
+                state.copy(
+                    profileTweets = state.profileTweets.filterNot { it.id == tweet.id },
+                    detailReplies = state.detailReplies.filterNot { it.id == tweet.id },
+                    selectedDetailTweet = if (state.selectedDetailTweet?.id == tweet.id) null else state.selectedDetailTweet
+                )
+            }
+            _snackbarMessages.tryEmit("Post deleted (Demo Mode)")
+            return
+        }
+
+        if (_uiState.value.selectedDetailTweet?.id == tweet.id) {
+            closeTweetDetail()
+        }
+        backend.deleteTweet(tweet.id)
+    }
+
     // ---- User Profiles ----
 
     fun openUserProfile(author: TweetAuthor) {
         openUserProfileByHandle(author.handle, author)
     }
 
-    fun openUserProfileByHandle(handle: String, fallbackAuthor: TweetAuthor? = null) {
+    fun openUserProfileByHandle(
+        handle: String,
+        fallbackAuthor: TweetAuthor? = null,
+        section: ProfileSection = ProfileSection.POSTS,
+        keepAsTab: Boolean = false
+    ) {
         val clean = handle.trim().removePrefix("@")
         if (clean.isBlank()) return
+        selectedProfileSectionFlow.value = section
+
         if (_uiState.value.backendStatus.isDemoMode) {
             val allDemo = localDemoPosts.value + DemoFeedData.sampleTweets()
             val authored = allDemo.filter { it.author.handle.equals(clean, ignoreCase = true) }
@@ -398,12 +555,13 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     selectedDetailTweet = null,
+                    selectedProfileSection = section,
                     viewedProfile = UserProfile(
                         id = a.id,
                         name = a.name,
                         handle = a.handle,
                         avatarUrl = a.avatarUrl,
-                        bio = "Demo profile for @${a.handle}. Sign in with X to browse live profiles and follow accounts.",
+                        bio = "Demo profile for @${a.handle}. Sign in with X to browse live profiles and manage your posts.",
                         followersCount = 12400,
                         followingCount = 342,
                         postsCount = authored.size.coerceAtLeast(1),
@@ -416,21 +574,33 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val existing = _uiState.value.viewedProfile
+        val keepProfile = existing != null && existing.handle.equals(clean, ignoreCase = true)
         _uiState.update {
             it.copy(
                 selectedDetailTweet = null,
                 detailReplies = emptyList(),
-                viewedProfile = UserProfile(
+                selectedProfileSection = section,
+                viewedProfile = if (keepProfile) existing else UserProfile(
                     id = fallbackAuthor?.id.orEmpty(),
                     name = fallbackAuthor?.name?.ifBlank { clean } ?: clean,
                     handle = clean,
                     avatarUrl = fallbackAuthor?.avatarUrl.orEmpty(),
                     isVerified = fallbackAuthor?.isVerified == true
                 ),
-                profileTweets = emptyList()
+                profileTweets = if (keepProfile) it.profileTweets else emptyList()
             )
         }
-        backend.loadUserProfile(clean, fallbackAuthor)
+        backend.loadUserProfile(clean, fallbackAuthor, section = section.key)
+    }
+
+    fun selectProfileSection(section: ProfileSection) {
+        val profile = _uiState.value.viewedProfile ?: return
+        selectedProfileSectionFlow.value = section
+        _uiState.update { it.copy(selectedProfileSection = section) }
+        if (!_uiState.value.backendStatus.isDemoMode && section != ProfileSection.MEDIA) {
+            backend.loadUserProfile(profile.handle, section = section.key)
+        }
     }
 
     fun closeUserProfile() {
@@ -763,21 +933,19 @@ class PtichkaViewModel(application: Application) : AndroidViewModel(application)
 
     fun installDownloadedUpdate() {
         val ready = _uiState.value.updateCheckState as? UpdateCheckState.ReadyToInstall ?: return
-        launchInstallerFor(ready.release, File(ready.apkPath))
+        viewModelScope.launch {
+            launchInstallerFor(ready.release, File(ready.apkPath))
+        }
     }
 
-    private fun launchInstallerFor(release: AppReleaseInfo, apkFile: File) {
-        when (val launch = UpdateInstaller.launchApkInstall(getApplication(), apkFile)) {
-            InstallLaunchResult.LaunchedInstaller -> {
-                _uiState.update {
-                    it.copy(
-                        updateCheckState = UpdateCheckState.ReadyToInstall(
-                            release = release,
-                            apkPath = apkFile.absolutePath,
-                            needsPermissionHint = false
-                        )
-                    )
-                }
+    private suspend fun launchInstallerFor(release: AppReleaseInfo, apkFile: File) {
+        lastDownloadedRelease = release
+        lastDownloadedApkPath = apkFile.absolutePath
+        _uiState.update { it.copy(updateCheckState = UpdateCheckState.Installing(release)) }
+
+        when (val launch = UpdateInstaller.installViaPackageSession(getApplication(), apkFile)) {
+            InstallLaunchResult.CommittedSession -> {
+                // Keep Installing state while PackageInstaller commits (or UpdateInstallReceiver emits)
             }
 
             InstallLaunchResult.NeedsInstallPermission -> {

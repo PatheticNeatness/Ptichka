@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.MediaItem
+import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
@@ -72,6 +73,9 @@ fun SearchScreen(
     onSubmitSearch: (String) -> Unit,
     onTweetClick: (Tweet) -> Unit,
     onAuthorClick: (TweetAuthor) -> Unit,
+    onQuotedTweetClick: (QuotedTweet) -> Unit = {},
+    ownHandle: String = "",
+    onDeleteTweet: (Tweet) -> Unit = {},
     onLikeClick: (Tweet) -> Unit,
     onRepostClick: (Tweet) -> Unit,
     onQuoteClick: (Tweet) -> Unit,
@@ -147,12 +151,18 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(items = results, key = { it.id }) { tweet ->
+                    val canDelete = ownHandle.isNotBlank() &&
+                        tweet.repostedBy == null &&
+                        tweet.author.handle.equals(ownHandle, ignoreCase = true)
                     TweetCard(
                         tweet = tweet,
                         translation = translations[tweet.id],
                         targetLanguageCode = targetLanguageCode,
+                        canDelete = canDelete,
+                        onDeleteClick = { onDeleteTweet(tweet) },
                         onCardClick = { onTweetClick(tweet) },
                         onAuthorClick = onAuthorClick,
+                        onQuotedTweetClick = onQuotedTweetClick,
                         onLikeClick = { onLikeClick(tweet) },
                         onRepostClick = { onRepostClick(tweet) },
                         onQuoteClick = { onQuoteClick(tweet) },

@@ -1,7 +1,9 @@
 package com.ptichka.client.data
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -9,12 +11,13 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 sealed interface InstallLaunchResult {
-    data object LaunchedInstaller : InstallLaunchResult
+    data object CommittedSession : InstallLaunchResult
     data object NeedsInstallPermission : InstallLaunchResult
     data class Failed(val reason: String) : InstallLaunchResult
 }
@@ -30,7 +33,6 @@ object UpdateInstaller {
             ?: return@withContext Result.failure(IllegalStateException("Release has no downloadable APK asset"))
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean previous cached APKs so cache stays small
         updatesDir.listFiles()?.forEach { old ->
             if (old.name.endsWith(".apk")) old.delete()
         }
@@ -45,7 +47,6 @@ object UpdateInstaller {
             var connection: HttpURLConnection? = null
             var redirects = 0
 
-            // Follow GitHub -> objects.githubusercontent.com redirects manually to handle cross-host redirects reliably
             while (redirects < 6) {
                 connection?.disconnect()
                 val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
@@ -120,9 +121,19 @@ object UpdateInstaller {
         }
     }
 
-    fun launchApkInstall(context: Context, apkFile: File): InstallLaunchResult {
+    /**
+     * Installs [apkFile] smoothly via Android's PackageInstaller Session API.
+     *
+     * On Android 12+ (API 31+), requests USER_ACTION_NOT_REQUIRED so once Ptichka is the
+     * installer of record (after the first self-update), future updates install in-place
+     * without repeated confirmation dialogs and automatically relaunch via MY_PACKAGE_REPLACED.
+     */
+    suspend fun installViaPackageSession(
+        context: Context,
+        apkFile: File
+    ): InstallLaunchResult = withContext(Dispatchers.IO) {
         if (!apkFile.exists()) {
-            return InstallLaunchResult.Failed("Downloaded APK not found")
+            return@withContext InstallLaunchResult.Failed("Downloaded APK not found")
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -134,7 +145,7 @@ object UpdateInstaller {
             ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            return runCatching {
+            return@withContext runCatching {
                 context.startActivity(settingsIntent)
                 InstallLaunchResult.NeedsInstallPermission
             }.getOrElse {
@@ -142,7 +153,62 @@ object UpdateInstaller {
             }
         }
 
-        return runCatching {
+        val sessionResult = runCatching {
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply {
+                setAppPackageName(context.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    setRequestUpdateOwnership(true)
+                }
+            }
+
+            val sessionId = installer.createSession(params)
+            var session: PackageInstaller.Session? = null
+            try {
+                session = installer.openSession(sessionId)
+                session.openWrite("ptichka_update.apk", 0, apkFile.length()).use { out ->
+                    FileInputStream(apkFile).use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                    session.fsync(out)
+                }
+
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
+                    action = UpdateInstallReceiver.ACTION_INSTALL_SESSION_RESULT
+                }
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    flags
+                )
+                session.commit(pendingIntent.intentSender)
+                InstallLaunchResult.CommittedSession
+            } catch (t: Throwable) {
+                runCatching { session?.abandon() }
+                throw t
+            } finally {
+                runCatching { session?.close() }
+            }
+        }
+
+        if (sessionResult.isSuccess) {
+            return@withContext sessionResult.getOrThrow()
+        }
+
+        // Graceful fallback to FileProvider ACTION_VIEW only if OEM PackageInstaller rejects session
+        return@withContext runCatching {
             val contentUri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -154,9 +220,9 @@ object UpdateInstaller {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(installIntent)
-            InstallLaunchResult.LaunchedInstaller
+            InstallLaunchResult.CommittedSession
         }.getOrElse { e ->
-            InstallLaunchResult.Failed(e.localizedMessage ?: "Could not launch package installer")
+            InstallLaunchResult.Failed(e.localizedMessage ?: "Could not launch update installer")
         }
     }
 }

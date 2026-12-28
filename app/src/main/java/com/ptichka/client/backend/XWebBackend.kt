@@ -87,11 +87,20 @@ class XWebBackend(private val appContext: Context) {
     private val _profileTweets = MutableStateFlow<List<Tweet>>(emptyList())
     val profileTweets: StateFlow<List<Tweet>> = _profileTweets.asStateFlow()
 
+    private val _profileReplies = MutableStateFlow<List<Tweet>>(emptyList())
+    val profileReplies: StateFlow<List<Tweet>> = _profileReplies.asStateFlow()
+
+    private val _profileLikes = MutableStateFlow<List<Tweet>>(emptyList())
+    val profileLikes: StateFlow<List<Tweet>> = _profileLikes.asStateFlow()
+
     @Volatile
     private var activeDetailTweetId: String? = null
 
     @Volatile
     private var activeProfileHandle: String? = null
+
+    @Volatile
+    private var activeProfileSection: String = "posts"
 
     private val _events = MutableSharedFlow<BackendEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<BackendEvent> = _events.asSharedFlow()
@@ -99,6 +108,8 @@ class XWebBackend(private val appContext: Context) {
     private var webView: WebView? = null
     private var pendingIntentCompose: PendingCompose? = null
     private var pendingIntentRetweetId: String? = null
+    private var pendingUnretweetStatusId: String? = null
+    private var pendingDeleteStatusId: String? = null
 
     private data class PendingCompose(
         val text: String,
@@ -191,9 +202,18 @@ class XWebBackend(private val appContext: Context) {
                     } else if (url != null && url.contains("/intent/retweet") && pendingIntentRetweetId != null) {
                         pendingIntentRetweetId = null
                         view.evaluateJavascript(XWebScripts.AUTO_CONFIRM_RETWEET_INTENT_SCRIPT, null)
+                    } else if (url != null && pendingUnretweetStatusId != null && url.contains("/status/")) {
+                        pendingUnretweetStatusId = null
+                        view.evaluateJavascript(XWebScripts.AUTO_UNRETWEET_ON_STATUS_SCRIPT, null)
+                    } else if (url != null && pendingDeleteStatusId != null && url.contains("/status/")) {
+                        pendingDeleteStatusId = null
+                        view.evaluateJavascript(XWebScripts.AUTO_DELETE_ON_STATUS_SCRIPT, null)
                     } else if (url != null && url.contains("/status/")) {
                         scheduleDomScrapes(view)
                         view.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
+                        activeDetailTweetId?.let { tid ->
+                            view.evaluateJavascript(XWebScripts.fetchTweetDetailDirectScript(tid), null)
+                        }
                     } else if (url != null && activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true)) {
                         scheduleProfileScrapes(view)
                     } else if (url != null && (url.contains("x.com/home") || url.contains("x.com/search"))) {
@@ -396,13 +416,15 @@ class XWebBackend(private val appContext: Context) {
         mainHandler.post {
             val wv = getOrCreateWebView()
             _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading thread & replies…") }
+            // 1. Try instant direct TweetDetail GraphQL call right inside current X session
+            wv.evaluateJavascript(XWebScripts.fetchTweetDetailDirectScript(tweet.id), null)
+            // 2. Also navigate to status page so X renders full replies & DOM fallback works
             wv.loadUrl(tweet.statusUrl)
-            // Also kick off our active TweetDetail fetch & poll scraper in parallel
             mainHandler.postDelayed({
                 if (activeDetailTweetId == tweet.id) {
                     wv.evaluateJavascript(XWebScripts.SCROLL_TO_REPLIES_SCRIPT, null)
                 }
-            }, 1200L)
+            }, 1400L)
         }
     }
 
@@ -423,24 +445,56 @@ class XWebBackend(private val appContext: Context) {
         }
     }
 
-    fun loadUserProfile(handle: String, fallbackAuthor: TweetAuthor? = null) {
+    fun loadUserProfile(handle: String, fallbackAuthor: TweetAuthor? = null, section: String = "posts") {
         val cleanHandle = handle.trim().removePrefix("@")
         if (cleanHandle.isBlank()) return
+        val changingUser = !cleanHandle.equals(activeProfileHandle, ignoreCase = true)
         activeProfileHandle = cleanHandle
+        activeProfileSection = section
         activeDetailTweetId = null
-        _profileTweets.value = emptyList()
-        _viewedProfile.value = UserProfile(
-            id = fallbackAuthor?.id.orEmpty(),
-            name = fallbackAuthor?.name?.ifBlank { cleanHandle } ?: cleanHandle,
-            handle = cleanHandle,
-            avatarUrl = fallbackAuthor?.avatarUrl.orEmpty(),
-            isVerified = fallbackAuthor?.isVerified == true
-        )
+        if (changingUser) {
+            _profileTweets.value = emptyList()
+            _profileReplies.value = emptyList()
+            _profileLikes.value = emptyList()
+            _viewedProfile.value = UserProfile(
+                id = fallbackAuthor?.id.orEmpty(),
+                name = fallbackAuthor?.name?.ifBlank { cleanHandle } ?: cleanHandle,
+                handle = cleanHandle,
+                avatarUrl = fallbackAuthor?.avatarUrl.orEmpty(),
+                isVerified = fallbackAuthor?.isVerified == true
+            )
+        }
+        val url = when (section) {
+            "replies" -> "https://x.com/$cleanHandle/with_replies"
+            "likes" -> "https://x.com/$cleanHandle/likes"
+            else -> "https://x.com/$cleanHandle"
+        }
         mainHandler.post {
             val wv = getOrCreateWebView()
-            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading @$cleanHandle…") }
-            wv.loadUrl("https://x.com/$cleanHandle")
+            _status.update { it.copy(isLoading = true, lastSyncMessage = "Loading @$cleanHandle ($section)…") }
+            wv.loadUrl(url)
         }
+    }
+
+    fun deleteTweet(tweetId: String) {
+        // Optimistically remove immediately from all timelines
+        removeTweetLocally(tweetId)
+        mainHandler.post {
+            getOrCreateWebView().evaluateJavascript(
+                XWebScripts.deleteTweetScript(tweetId),
+                null
+            )
+        }
+    }
+
+    private fun removeTweetLocally(tweetId: String) {
+        _forYouTweets.update { it.filterNot { t -> t.id == tweetId } }
+        _followingTweets.update { it.filterNot { t -> t.id == tweetId } }
+        _profileTweets.update { it.filterNot { t -> t.id == tweetId } }
+        _profileReplies.update { it.filterNot { t -> t.id == tweetId } }
+        _profileLikes.update { it.filterNot { t -> t.id == tweetId } }
+        _searchTweets.update { it.filterNot { t -> t.id == tweetId } }
+        _detailTweets.update { it.filterNot { t -> t.id == tweetId } }
     }
 
     fun loadMoreProfileTweets() {
@@ -463,8 +517,11 @@ class XWebBackend(private val appContext: Context) {
 
     fun clearViewedProfile() {
         activeProfileHandle = null
+        activeProfileSection = "posts"
         _viewedProfile.value = null
         _profileTweets.value = emptyList()
+        _profileReplies.value = emptyList()
+        _profileLikes.value = emptyList()
     }
 
     fun toggleLike(tweetId: String, currentlyLiked: Boolean) {
@@ -741,7 +798,14 @@ class XWebBackend(private val appContext: Context) {
                     }
 
                     isUserProfile -> {
-                        _profileTweets.update { existing ->
+                        val isLikes = lower.contains("likes") || activeProfileSection == "likes" || curUrl.endsWith("/likes")
+                        val isReplies = lower.contains("andreplies") || activeProfileSection == "replies" || curUrl.endsWith("/with_replies")
+                        val target = when {
+                            isLikes -> _profileLikes
+                            isReplies -> _profileReplies
+                            else -> _profileTweets
+                        }
+                        target.update { existing ->
                             if (shouldReset) parsed else mergeTweets(existing, parsed)
                         }
                         _status.update {
@@ -799,7 +863,12 @@ class XWebBackend(private val appContext: Context) {
                         }
                     }
                     activeProfileHandle != null && url.contains("/${activeProfileHandle}", ignoreCase = true) -> {
-                        _profileTweets.update { existing -> mergeDomFallback(existing, parsed) }
+                        val target = when {
+                            url.endsWith("/likes") || activeProfileSection == "likes" -> _profileLikes
+                            url.endsWith("/with_replies") || activeProfileSection == "replies" -> _profileReplies
+                            else -> _profileTweets
+                        }
+                        target.update { existing -> mergeDomFallback(existing, parsed) }
                         _status.update {
                             it.copy(isLoading = false, lastSyncMessage = "Loaded ${parsed.size} profile posts")
                         }
@@ -872,6 +941,11 @@ class XWebBackend(private val appContext: Context) {
                         mainHandler.post {
                             getOrCreateWebView().loadUrl("https://x.com/intent/retweet?tweet_id=${Uri.encode(tweetId)}")
                         }
+                    } else if (!ok && method == "needs_unretweet_status" && tweetId.isNotBlank()) {
+                        pendingUnretweetStatusId = tweetId
+                        mainHandler.post {
+                            getOrCreateWebView().loadUrl("https://x.com/i/status/${Uri.encode(tweetId)}")
+                        }
                     } else if (!ok && tweetId.isNotBlank()) {
                         _events.tryEmit(BackendEvent.RetweetReverted(tweetId, !retweeted))
                         _events.tryEmit(
@@ -880,6 +954,28 @@ class XWebBackend(private val appContext: Context) {
                                 isError = true
                             )
                         )
+                    }
+                }
+
+                "delete" -> {
+                    val tweetId = obj.optString("tweetId")
+                    if (ok) {
+                        _events.tryEmit(BackendEvent.ActionFeedback("Post deleted"))
+                    } else if (method == "needs_delete_status" && tweetId.isNotBlank()) {
+                        pendingDeleteStatusId = tweetId
+                        mainHandler.post {
+                            getOrCreateWebView().loadUrl("https://x.com/i/status/${Uri.encode(tweetId)}")
+                        }
+                    } else {
+                        _events.tryEmit(BackendEvent.ActionFeedback("Could not delete post ($error)", isError = true))
+                    }
+                }
+
+                "delete_status" -> {
+                    if (ok) {
+                        _events.tryEmit(BackendEvent.ActionFeedback("Post deleted"))
+                    } else {
+                        _events.tryEmit(BackendEvent.ActionFeedback("Open X Web to delete this post", isError = true))
                     }
                 }
 

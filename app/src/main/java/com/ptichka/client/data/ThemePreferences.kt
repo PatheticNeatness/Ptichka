@@ -74,6 +74,16 @@ class ThemePreferences(context: Context) {
             .apply()
     }
 
+    fun loadManualHandle(): String {
+        return prefs.getString(KEY_MANUAL_HANDLE, "") ?: ""
+    }
+
+    fun saveManualHandle(handle: String) {
+        prefs.edit()
+            .putString(KEY_MANUAL_HANDLE, handle.trim().removePrefix("@"))
+            .apply()
+    }
+
     private companion object {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_COLOR_SEED = "color_seed"
@@ -88,5 +98,6 @@ class ThemePreferences(context: Context) {
         const val KEY_TRANS_API_KEY = "trans_api_key"
         const val KEY_TRANS_MODEL = "trans_model"
         const val KEY_TRANS_BASE_URL = "trans_base_url"
+        const val KEY_MANUAL_HANDLE = "manual_user_handle"
     }
 }

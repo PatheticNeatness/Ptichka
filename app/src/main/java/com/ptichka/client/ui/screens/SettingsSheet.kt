@@ -101,6 +101,7 @@ fun SettingsSheet(
     translationSettings: TranslationSettings,
     backendStatus: BackendStatus,
     currentUserProfile: CurrentUserProfile?,
+    manualHandle: String = "",
     updateState: UpdateCheckState,
     onSelectMode: (ThemeMode) -> Unit,
     onSelectSeed: (ColorSeed) -> Unit,
@@ -192,7 +193,8 @@ fun SettingsSheet(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     val effectiveHandle = currentUserProfile?.handle?.takeIf { it.isNotBlank() }
-                        ?: backendStatus.activeUserHandle.orEmpty()
+                        ?: backendStatus.activeUserHandle?.takeIf { it.isNotBlank() }
+                        ?: manualHandle.trim().removePrefix("@")
                     val displayName = currentUserProfile?.name?.takeIf { it.isNotBlank() }
                         ?: effectiveHandle.ifBlank {
                             if (backendStatus.isSignedIn) "Signed in to X"
@@ -714,7 +716,7 @@ fun SettingsSheet(
 
                         if (updateState is UpdateCheckState.Checking) {
                             LoadingIndicator(modifier = Modifier.size(36.dp))
-                        } else if (updateState !is UpdateCheckState.Downloading) {
+                        } else if (updateState !is UpdateCheckState.Downloading && updateState !is UpdateCheckState.Installing) {
                             FilledTonalButton(
                                 onClick = onCheckForUpdates,
                                 shape = RoundedCornerShape(18.dp)
@@ -868,6 +870,35 @@ fun SettingsSheet(
                                         )
                                     } else {
                                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+
+                        is UpdateCheckState.Installing -> {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    LoadingIndicator(modifier = Modifier.size(28.dp))
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Installing ${updateState.release.tagName}…",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "Ptichka will relaunch automatically once installed",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
+                                        )
                                     }
                                 }
                             }

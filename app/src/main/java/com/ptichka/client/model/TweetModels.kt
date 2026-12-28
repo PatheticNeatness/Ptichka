@@ -208,7 +208,15 @@ data class AppSettings(
 enum class AppTab {
     HOME,
     SEARCH,
+    MY_PAGE,
     WEB_BACKEND
+}
+
+enum class ProfileSection(val key: String, val label: String) {
+    POSTS("posts", "Posts"),
+    REPLIES("replies", "Replies"),
+    LIKES("likes", "Likes"),
+    MEDIA("media", "Media")
 }
 
 sealed interface ComposerRequest {

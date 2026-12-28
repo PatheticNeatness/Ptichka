@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ptichka.client.model.MediaItem
+import com.ptichka.client.model.QuotedTweet
 import com.ptichka.client.model.Tweet
 import com.ptichka.client.model.TweetAuthor
 import com.ptichka.client.model.TweetTranslation
@@ -59,6 +60,9 @@ fun TweetDetailScreen(
     onBack: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onAuthorClick: (TweetAuthor) -> Unit,
+    onQuotedTweetClick: (QuotedTweet) -> Unit = {},
+    ownHandle: String = "",
+    onDeleteTweet: (Tweet) -> Unit = {},
     onLikeClick: (Tweet) -> Unit,
     onRepostClick: (Tweet) -> Unit,
     onQuoteClick: (Tweet) -> Unit,
@@ -151,8 +155,11 @@ fun TweetDetailScreen(
                     isFocal = true,
                     translation = translations[focalTweet.id],
                     targetLanguageCode = targetLanguageCode,
+                    canDelete = ownHandle.isNotBlank() && focalTweet.author.handle.equals(ownHandle, ignoreCase = true),
+                    onDeleteClick = { onDeleteTweet(focalTweet) },
                     onCardClick = {},
                     onAuthorClick = onAuthorClick,
+                    onQuotedTweetClick = onQuotedTweetClick,
                     onLikeClick = { onLikeClick(focalTweet) },
                     onRepostClick = { onRepostClick(focalTweet) },
                     onQuoteClick = { onQuoteClick(focalTweet) },
@@ -240,8 +247,11 @@ fun TweetDetailScreen(
                         tweet = reply,
                         translation = translations[reply.id],
                         targetLanguageCode = targetLanguageCode,
+                        canDelete = ownHandle.isNotBlank() && reply.author.handle.equals(ownHandle, ignoreCase = true),
+                        onDeleteClick = { onDeleteTweet(reply) },
                         onCardClick = { onOpenReplyDetail(reply) },
                         onAuthorClick = onAuthorClick,
+                        onQuotedTweetClick = onQuotedTweetClick,
                         onLikeClick = { onLikeClick(reply) },
                         onRepostClick = { onRepostClick(reply) },
                         onQuoteClick = { onQuoteClick(reply) },

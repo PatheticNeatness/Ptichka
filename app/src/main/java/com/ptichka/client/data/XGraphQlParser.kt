@@ -84,7 +84,42 @@ object XGraphQlParser {
                 )
             }
 
-            if (text.isBlank() && mediaItems.isEmpty()) return@mapNotNull null
+            val quotedObj = obj["quotedTweet"] as? JsonObject
+            val domQuoted = if (quotedObj != null) {
+                val qText = quotedObj.str("text").orEmpty()
+                val qHandle = quotedObj.str("handle").orEmpty().removePrefix("@")
+                val qName = quotedObj.str("name").orEmpty().ifBlank { qHandle.ifBlank { "X User" } }
+                val qThumb = quotedObj.str("thumbnailUrl").orEmpty()
+                val qMedia = if (qThumb.isNotBlank()) {
+                    listOf(
+                        MediaItem(
+                            id = "${id}_dom_q_0",
+                            type = MediaType.PHOTO,
+                            thumbnailUrl = qThumb,
+                            mediaUrl = qThumb
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+                if (qText.isNotBlank() || qMedia.isNotEmpty()) {
+                    QuotedTweet(
+                        id = quotedObj.str("id").orEmpty(),
+                        author = TweetAuthor(
+                            name = qName,
+                            handle = qHandle.ifBlank { "x" },
+                            avatarUrl = quotedObj.str("avatarUrl").orEmpty(),
+                            isVerified = quotedObj.bool("isVerified") == true
+                        ),
+                        text = qText,
+                        createdAt = quotedObj.str("relativeTime").orEmpty(),
+                        media = qMedia,
+                        url = quotedObj.str("url").orEmpty()
+                    )
+                } else null
+            } else null
+
+            if (text.isBlank() && mediaItems.isEmpty() && domQuoted == null) return@mapNotNull null
 
             Tweet(
                 id = id,
@@ -104,6 +139,7 @@ object XGraphQlParser {
                 isLiked = obj.bool("isLiked") == true,
                 isRetweeted = obj.bool("isRetweeted") == true,
                 media = mediaItems,
+                quotedTweet = domQuoted,
                 repostedBy = obj.str("repostedBy")?.takeIf { it.isNotBlank() },
                 permalink = obj.str("permalink").orEmpty()
             )
@@ -237,16 +273,22 @@ object XGraphQlParser {
             ?.str("text")
 
         val rawFullText = noteText ?: legacy.str("full_text").orEmpty()
-        val media = extractMedia(legacy)
-        val quotedTweet = extractQuotedTweet(tweetObj, nowMs)
+        val media = extractMedia(legacy) + extractArticleCoverMedia(tweetObj, id)
+        val quotedTweet = extractQuotedTweet(tweetObj, legacy, nowMs)
+        val articleText = extractArticleText(tweetObj)
 
-        val cleanedText = cleanTweetText(
+        val baseClean = cleanTweetText(
             rawText = rawFullText,
             legacy = legacy,
             hasMedia = media.isNotEmpty(),
-            hasQuote = quotedTweet != null
-        ).ifBlank {
-            extractCardFallbackText(tweetObj)
+            hasQuote = quotedTweet != null,
+            hasArticle = articleText.isNotBlank()
+        )
+        val cleanedText = when {
+            articleText.isNotBlank() && (baseClean.isBlank() || isBareArticleOrShortLink(baseClean)) -> articleText
+            articleText.isNotBlank() -> "$baseClean\n\n$articleText"
+            baseClean.isNotBlank() -> baseClean
+            else -> extractCardFallbackText(tweetObj)
         }
 
         // Drop empty/stub tweets that have no text, no media, and no quoted tweet
@@ -279,12 +321,29 @@ object XGraphQlParser {
         )
     }
 
-    private fun extractCardFallbackText(tweetObj: JsonObject): String {
-        val articleTitle = tweetObj.obj("article")
+    private fun extractArticleText(tweetObj: JsonObject): String {
+        val articleResult = tweetObj.obj("article")
             ?.obj("article_results")
             ?.obj("result")
-            ?.str("title")
-        if (!articleTitle.isNullOrBlank()) return articleTitle
+            ?: tweetObj.obj("article")
+            ?: return ""
+        val articleTitle = articleResult.str("title").orEmpty().trim()
+        val articlePreview = articleResult.str("preview_text").orEmpty().trim()
+        return when {
+            articleTitle.isNotBlank() && articlePreview.isNotBlank() -> "$articleTitle\n\n$articlePreview"
+            articleTitle.isNotBlank() -> articleTitle
+            else -> articlePreview
+        }
+    }
+
+    private fun isBareArticleOrShortLink(text: String): Boolean {
+        val trimmed = text.trim()
+        return trimmed.matches(Regex("^(https?://)?(t\\.co/\\S+|(x|twitter)\\.com/i/article/\\S+)$", RegexOption.IGNORE_CASE))
+    }
+
+    private fun extractCardFallbackText(tweetObj: JsonObject): String {
+        val articleText = extractArticleText(tweetObj)
+        if (articleText.isNotBlank()) return articleText
 
         val bindingValues = tweetObj.obj("card")
             ?.obj("legacy")
@@ -305,6 +364,29 @@ object XGraphQlParser {
             title.isNotBlank() -> title
             else -> description
         }
+    }
+
+    private fun extractArticleCoverMedia(tweetObj: JsonObject, tweetId: String): List<MediaItem> {
+        val articleResult = tweetObj.obj("article")
+            ?.obj("article_results")
+            ?.obj("result")
+            ?: tweetObj.obj("article")
+            ?: return emptyList()
+        val coverInfo = articleResult.obj("cover_media")?.obj("media_info") ?: return emptyList()
+        val url = coverInfo.str("original_img_url") ?: return emptyList()
+        val w = coverInfo.int("original_img_width") ?: 1200
+        val h = coverInfo.int("original_img_height") ?: 480
+        return listOf(
+            MediaItem(
+                id = "${tweetId}_article_cover",
+                type = MediaType.PHOTO,
+                thumbnailUrl = url,
+                mediaUrl = url,
+                width = w,
+                height = h,
+                altText = articleResult.str("title")
+            )
+        )
     }
 
     private fun extractAuthor(tweetObj: JsonObject): TweetAuthor {
@@ -338,19 +420,34 @@ object XGraphQlParser {
         )
     }
 
-    private fun extractQuotedTweet(tweetObj: JsonObject, nowMs: Long): QuotedTweet? {
-        val quotedRaw = tweetObj.obj("quoted_status_result")?.obj("result") ?: return null
+    private fun extractQuotedTweet(tweetObj: JsonObject, outerLegacy: JsonObject, nowMs: Long): QuotedTweet? {
+        val quotedRaw = tweetObj.obj("quoted_status_result")?.obj("result")
+            ?: outerLegacy.obj("quoted_status_result")?.obj("result")
+            ?: return null
         val qObj = unwrapTweetObject(quotedRaw) ?: return null
         val qLegacy = qObj["legacy"] as? JsonObject ?: return null
         val qId = qObj.str("rest_id") ?: qLegacy.str("id_str") ?: return null
         val qAuthor = extractAuthor(qObj)
-        val qMedia = extractMedia(qLegacy)
+        val qMedia = extractMedia(qLegacy) + extractArticleCoverMedia(qObj, qId)
+        val qArticleText = extractArticleText(qObj)
         val rawText = qObj.obj("note_tweet")
             ?.obj("note_tweet_results")
             ?.obj("result")
             ?.str("text")
             ?: qLegacy.str("full_text").orEmpty()
-        val cleanText = cleanTweetText(rawText, qLegacy, qMedia.isNotEmpty(), hasQuote = false)
+        val qBaseClean = cleanTweetText(
+            rawText = rawText,
+            legacy = qLegacy,
+            hasMedia = qMedia.isNotEmpty(),
+            hasQuote = false,
+            hasArticle = qArticleText.isNotBlank()
+        )
+        val cleanText = when {
+            qArticleText.isNotBlank() && (qBaseClean.isBlank() || isBareArticleOrShortLink(qBaseClean)) -> qArticleText
+            qArticleText.isNotBlank() -> "$qBaseClean\n\n$qArticleText"
+            qBaseClean.isNotBlank() -> qBaseClean
+            else -> extractCardFallbackText(qObj)
+        }
         val createdAt = qLegacy.str("created_at").orEmpty()
 
         return QuotedTweet(
@@ -595,7 +692,8 @@ object XGraphQlParser {
         rawText: String,
         legacy: JsonObject,
         hasMedia: Boolean,
-        hasQuote: Boolean
+        hasQuote: Boolean,
+        hasArticle: Boolean = false
     ): String {
         var text = rawText
             .replace("&amp;", "&")
@@ -611,6 +709,8 @@ object XGraphQlParser {
             val expanded = u.str("expanded_url").orEmpty()
             val display = u.str("display_url").orEmpty()
             if (hasQuote && (expanded.contains("/status/") && (expanded.contains("x.com") || expanded.contains("twitter.com")))) {
+                text = text.replace(shortUrl, "")
+            } else if (hasArticle && expanded.contains("/i/article/")) {
                 text = text.replace(shortUrl, "")
             } else if (display.isNotBlank()) {
                 text = text.replace(shortUrl, display)

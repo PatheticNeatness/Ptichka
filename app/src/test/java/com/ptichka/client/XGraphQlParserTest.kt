@@ -306,4 +306,162 @@ class XGraphQlParserTest {
         val detailParsed = XGraphQlParser.parseTweetsFromGraphQl(convJson, primaryEntryOnlyForModules = false)
         assertEquals(2, detailParsed.size)
     }
+
+    @Test
+    fun parsesQuotedXArticleTweetWithCoverImage() {
+        val articleQuoteJson = """
+            {
+              "data": {
+                "threaded_conversation_with_injections_v2": {
+                  "instructions": [
+                    {
+                      "type": "TimelineAddEntries",
+                      "entries": [
+                        {
+                          "entryId": "tweet-2137189004282040549",
+                          "content": {
+                            "itemContent": {
+                              "tweet_results": {
+                                "result": {
+                                  "__typename": "Tweet",
+                                  "rest_id": "2137189004282040549",
+                                  "core": {
+                                    "user_results": {
+                                      "result": {
+                                        "rest_id": "1001",
+                                        "core": {
+                                          "name": "Abdullah",
+                                          "screen_name": "abd_ullah11112"
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "note_tweet": {
+                                    "note_tweet_results": {
+                                      "result": {
+                                        "text": "Deep reflection on neuroplasticity and habits."
+                                      }
+                                    }
+                                  },
+                                  "legacy": {
+                                    "id_str": "2137189004282040549",
+                                    "full_text": "Deep reflection https://t.co/quotedarticle",
+                                    "created_at": "Mon Dec 28 10:00:00 +0000 2026",
+                                    "entities": {
+                                      "urls": [
+                                        {
+                                          "url": "https://t.co/quotedarticle",
+                                          "expanded_url": "https://x.com/alexeixbt/status/2086051211271196886",
+                                          "display_url": "x.com/alexeixbt/stat..."
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "quoted_status_result": {
+                                    "result": {
+                                      "__typename": "Tweet",
+                                      "rest_id": "2086051211271196886",
+                                      "core": {
+                                        "user_results": {
+                                          "result": {
+                                            "rest_id": "2002",
+                                            "is_blue_verified": true,
+                                            "core": {
+                                              "name": "Alexei",
+                                              "screen_name": "alexeixbt"
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "article": {
+                                        "article_results": {
+                                          "result": {
+                                            "title": "Neuroplasticity: How Repetition Quietly Decides Who You Become",
+                                            "preview_text": "Every repeated thought strengthens neural pathways.",
+                                            "cover_media": {
+                                              "media_info": {
+                                                "original_img_url": "https://pbs.twimg.com/media/article_cover.jpg",
+                                                "original_img_width": 1600,
+                                                "original_img_height": 900
+                                              }
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "legacy": {
+                                        "id_str": "2086051211271196886",
+                                        "full_text": "https://t.co/articleonly",
+                                        "created_at": "Sat Dec 26 09:00:00 +0000 2026",
+                                        "entities": {
+                                          "urls": [
+                                            {
+                                              "url": "https://t.co/articleonly",
+                                              "expanded_url": "https://x.com/i/article/2086051211271196886",
+                                              "display_url": "x.com/i/article/2086…"
+                                            }
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val tweets = XGraphQlParser.parseTweetsFromGraphQl(articleQuoteJson)
+        assertEquals(1, tweets.size)
+
+        val t = tweets.first()
+        assertEquals("2137189004282040549", t.id)
+        val qt = t.quotedTweet
+        assertNotNull(qt)
+        assertEquals("2086051211271196886", qt!!.id)
+        assertEquals("alexeixbt", qt.author.handle)
+        assertTrue(qt.text.contains("Neuroplasticity"))
+        assertTrue(qt.text.contains("neural pathways"))
+        assertEquals(1, qt.media.size)
+        assertEquals("https://pbs.twimg.com/media/article_cover.jpg", qt.media.first().mediaUrl)
+    }
+
+    @Test
+    fun parsesDomFallbackTweetWithQuotedTweet() {
+        val domJson = """
+            [
+              {
+                "id": "555222",
+                "name": "Reviewer",
+                "handle": "@reviewer",
+                "text": "Great read below!",
+                "quotedTweet": {
+                  "id": "999888",
+                  "name": "Original Author",
+                  "handle": "@orig_author",
+                  "text": "Quoted thread summary",
+                  "relativeTime": "2h",
+                  "thumbnailUrl": "https://pbs.twimg.com/media/q_cover.jpg",
+                  "url": "https://x.com/orig_author/status/999888"
+                }
+              }
+            ]
+        """.trimIndent()
+
+        val tweets = XGraphQlParser.parseDomFallbackTweets(domJson)
+        assertEquals(1, tweets.size)
+        val qt = tweets.first().quotedTweet
+        assertNotNull(qt)
+        assertEquals("999888", qt!!.id)
+        assertEquals("orig_author", qt.author.handle)
+        assertEquals("Quoted thread summary", qt.text)
+        assertEquals(1, qt.media.size)
+        assertEquals("https://pbs.twimg.com/media/q_cover.jpg", qt.media.first().mediaUrl)
+    }
 }

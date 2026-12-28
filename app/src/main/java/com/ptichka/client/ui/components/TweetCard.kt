@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Link
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -39,6 +42,7 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,12 +85,42 @@ fun TweetCard(
     translation: TweetTranslation? = null,
     targetLanguageCode: String = "en",
     onAuthorClick: (TweetAuthor) -> Unit = {},
+    onQuotedTweetClick: (QuotedTweet) -> Unit = {},
     onTranslateClick: () -> Unit = {},
     onToggleTranslationOriginal: () -> Unit = {},
+    canDelete: Boolean = false,
+    onDeleteClick: () -> Unit = {},
     onFeedback: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showShareMenu by remember(tweet.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(tweet.id) { mutableStateOf(false) }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete post?") },
+            text = { Text("This will permanently remove your post from X.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteClick()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
     val cardColor = if (isFocal) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -359,6 +393,7 @@ fun TweetCard(
                 Spacer(Modifier.height(12.dp))
                 QuotedTweetCard(
                     quoted = quoted,
+                    onCardClick = { onQuotedTweetClick(quoted) },
                     onAuthorClick = onAuthorClick,
                     onMediaClick = { index -> onMediaClick(quoted.media, index) }
                 )
@@ -473,6 +508,28 @@ fun TweetCard(
                                 ShareHelper.shareText(context, tweet.statusUrl, "Share post")
                             }
                         )
+                        if (canDelete) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Delete post",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showShareMenu = false
+                                    showDeleteConfirm = true
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -514,11 +571,13 @@ fun AvatarBadge(
 @Composable
 fun QuotedTweetCard(
     quoted: QuotedTweet,
+    onCardClick: () -> Unit = {},
     onAuthorClick: (TweetAuthor) -> Unit = {},
     onMediaClick: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
+        onClick = onCardClick,
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
         border = BorderStroke(
